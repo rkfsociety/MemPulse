@@ -154,6 +154,7 @@ internal sealed class StandaloneElevationService : IPulseElevationService
             var startInfo = new ProcessStartInfo
             {
                 UseShellExecute = false,
+                CreateNoWindow = true,
                 RedirectStandardOutput = false,
                 RedirectStandardError = false
             };

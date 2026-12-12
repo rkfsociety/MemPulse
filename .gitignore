@@ -7,5 +7,7 @@ TestResults/
 *.publish/
 .nuget-local/
 dist/
+/dotnet-install.ps1
+/publish/
 publish-*/
 release-artifacts/

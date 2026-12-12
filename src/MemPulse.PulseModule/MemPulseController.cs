@@ -36,7 +36,8 @@ internal sealed class MemPulseController : IAsyncDisposable
     private long? _lastAutoCleanFreedBytes;
     private string? _linuxAutoMarkerPath;
     private bool _isCleaning;
-    private bool _disposed;
+    private volatile bool _disposed;
+    private bool _viewCreated;
 
     public MemPulseController(
         IPulseHostContext context,
@@ -84,13 +85,22 @@ internal sealed class MemPulseController : IAsyncDisposable
 
         await RefreshOnceAsync(cancellationToken).ConfigureAwait(false);
 
+        if (_standaloneBridge is null && Application.Current is not null)
+            Dispatcher.UIThread.Post(StartPollingIfUiAvailable);
+
         if (_standaloneBridge?.SupportsWindowsStartup == true)
             _standaloneBridge.ApplyStartupSetting(_settings.StartWithWindows);
 
         _context.Logger.Info($"MemPulse инициализирован (платформа: {PulseContractVersion.GetCurrentPlatform()}, elevated={_context.Elevation.IsElevated}).");
     }
 
-    public void StartPollingIfUiAvailable()
+    public void ActivateView()
+    {
+        _viewCreated = true;
+        StartPollingIfUiAvailable();
+    }
+
+    private void StartPollingIfUiAvailable()
     {
         if (_disposed || _timer is not null || Application.Current is null)
             return;
@@ -134,7 +144,13 @@ internal sealed class MemPulseController : IAsyncDisposable
         return new PulseStatusSummary(headline, details, severity);
     }
 
-    public async Task RefreshOnceAsync(CancellationToken cancellationToken = default)
+    public Task RefreshOnceAsync(CancellationToken cancellationToken = default) =>
+        RefreshAsync(summaryOnly: false, cancellationToken);
+
+    internal Task PollAsync(CancellationToken cancellationToken = default) =>
+        RefreshAsync(summaryOnly: !_viewCreated && _standaloneBridge is null, cancellationToken);
+
+    private async Task RefreshAsync(bool summaryOnly, CancellationToken cancellationToken)
     {
         if (_disposed)
             return;
@@ -144,6 +160,17 @@ internal sealed class MemPulseController : IAsyncDisposable
 
         try
         {
+            if (summaryOnly)
+            {
+                var memory = await Task.Run(_monitor.ReadMemory, cancellationToken).ConfigureAwait(false);
+                if (!_disposed && _latestMemory != memory)
+                {
+                    _latestMemory = memory;
+                    _context.RequestSummaryRefresh();
+                }
+                return;
+            }
+
             var (usage, groups) = await Task.Run(() =>
             {
                 var mem = _monitor.ReadMemory();
@@ -606,7 +633,8 @@ internal sealed class MemPulseController : IAsyncDisposable
 
     private void OnTimerTick(object? sender, EventArgs e)
     {
-        _ = RefreshOnceAsync(_disposeCts.Token);
+        if (!_disposed)
+            _ = PollAsync(_disposeCts.Token);
     }
 
     private void NotifyStateChanged()
@@ -634,7 +662,7 @@ internal sealed class MemPulseController : IAsyncDisposable
         _disposeCts.Cancel();
         _disposeCts.Dispose();
         _cleanGate.Dispose();
-        _refreshGate.Dispose();
+        // An in-flight sample may still release the gate after cancellation.
         return ValueTask.CompletedTask;
     }
 }

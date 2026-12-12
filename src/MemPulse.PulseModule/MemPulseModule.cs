@@ -36,15 +36,8 @@ public sealed class MemPulseModule : IPulseModule
         if (_controller is null)
             throw new InvalidOperationException("Модуль MemPulse не инициализирован. Вызовите InitializeAsync перед CreateView.");
 
-        if (_cachedView is null)
-        {
-            _cachedView = new MemPulseRootView(_controller);
-            _controller.StartPollingIfUiAvailable();
-        }
-        else
-        {
-            _controller.StartPollingIfUiAvailable();
-        }
+        _cachedView ??= new MemPulseRootView(_controller);
+        _controller.ActivateView();
 
         return _cachedView;
     }

@@ -117,6 +117,48 @@ public sealed class ModuleAndSecurityTests
         Assert.EndsWith(Path.Combine("MemPulse", "linux-settings.json"), SettingsStore.DefaultLinuxPath);
     }
 
+    private sealed class CountingMonitor : IMemoryMonitorService
+    {
+        public ulong Available { get; set; } = 80;
+        public int ProcessReads { get; private set; }
+        public MemoryUsage ReadMemory() => new(100, Available, 0, 0, 0);
+        public IReadOnlyList<ProcessUsage> ReadProcesses()
+        {
+            ProcessReads++;
+            return [];
+        }
+    }
+
+    [Fact]
+    public async Task OverviewPolling_UpdatesMemoryWithoutEnumeratingProcessesUntilViewOpens()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var context = new FakeHostContext(directory.FullName);
+            var monitor = new CountingMonitor();
+            await using var controller = new MemPulseController(context, monitor);
+            await controller.InitializeAsync();
+            var reads = monitor.ProcessReads;
+            var requests = context.RefreshRequestedCount;
+            await controller.PollAsync();
+            Assert.Equal(requests, context.RefreshRequestedCount);
+            monitor.Available = 55;
+            await controller.PollAsync();
+            Assert.Contains("45%", controller.BuildSummary().Headline);
+            Assert.Equal(requests + 1, context.RefreshRequestedCount);
+            Assert.Equal(reads, monitor.ProcessReads);
+
+            controller.ActivateView();
+            await controller.PollAsync();
+            Assert.Equal(reads + 1, monitor.ProcessReads);
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
     [Fact]
     public async Task PulseModule_Lifecycle_InitializeSummaryAndDisposeWork()
     {

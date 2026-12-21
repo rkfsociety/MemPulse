@@ -323,7 +323,7 @@ internal sealed class MainWindow : Window
         {
             bool ok = await _dialogService.ConfirmAsync(
                 $"Установить обновление v{winUpdate.Version.ToString(3)}?",
-                "Будет загружен и запущен официальный установщик MemPulse-Setup-x64.exe с проверкой SHA-256.",
+                "Будет загружен пакет MemPulse с проверкой SHA-256. Текущая версия сохранится до подтверждения запуска.",
                 "Установить",
                 "Позже");
 
@@ -333,15 +333,19 @@ internal sealed class MainWindow : Window
             try
             {
                 var service = new UpdateService();
-                string installerPath = await service.DownloadAsync(winUpdate);
-                Process.Start(new ProcessStartInfo
+                string archive = await service.DownloadAsync(winUpdate);
+                string directory = Path.GetDirectoryName(archive)!;
+                try
                 {
-                    FileName = installerPath,
-                    Arguments = "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS",
-                    UseShellExecute = true
-                });
-                _allowClose = true;
-                Close();
+                    string payload = PortableUpdater.Extract(archive, Path.Combine(directory, "payload"),
+                        "MemPulse.exe", "MemPulse.Helper.exe");
+                    PortableUpdater.ValidateVersion(payload, "MemPulse.exe", winUpdate.Version);
+                    PortableUpdater.ValidateVersion(payload, "MemPulse.Helper.exe", winUpdate.Version);
+                    PortableUpdater.Apply(payload);
+                    _allowClose = true;
+                    Close();
+                }
+                finally { Directory.Delete(directory, recursive: true); }
             }
             catch (Exception ex)
             {

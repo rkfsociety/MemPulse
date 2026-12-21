@@ -10,6 +10,14 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Test update rollback and recovery
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./scripts/test-update.ps1 -Product MemPulse -Executable MemPulse.exe
+      - name: Test update startup confirmation
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./scripts/test-update-ack.ps1 -Product MemPulse -Executable MemPulse.exe
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'

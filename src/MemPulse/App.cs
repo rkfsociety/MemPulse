@@ -29,11 +29,24 @@ public sealed class App : Application
             }
             else
             {
-                _ = mainWindow.InitializeHostAsync();
+                _ = InitializeAndConfirmAsync(mainWindow);
             }
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private static async Task InitializeAndConfirmAsync(MainWindow window)
+    {
+        try
+        {
+            var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.Opened += (_, _) => opened.TrySetResult();
+            await window.InitializeHostAsync();
+            if (!window.IsVisible) await opened.Task;
+            PortableUpdater.ConfirmStartup(Environment.GetCommandLineArgs());
+        }
+        catch (Exception ex) { StartupLog.Fatal("Ошибка инициализации окна", ex); }
     }
 
     private static async Task RunSmokeTestAndExitAsync(

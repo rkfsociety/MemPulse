@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: mempulse-publish
@@ -214,6 +215,12 @@ jobs:
     if: needs.check-version.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v7
+      - name: Wait for Windows and Linux CI
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/wait-ci.ps1
       - uses: actions/download-artifact@v8
         with:
           path: release-bundle

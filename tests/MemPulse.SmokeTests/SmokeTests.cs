@@ -70,10 +70,10 @@ public sealed class SmokeTests
         Assert.False(UpdateService.TryParseReleaseTag("v1.02.3", out _));
 
         Assert.True(UpdateService.IsExpectedAssetUrl(
-            new Uri("https://github.com/rkfsociety/MemPulse/releases/download/v1.2.3/MemPulse-Setup-x64.exe"),
+            new Uri("https://github.com/rkfsociety/MemPulse/releases/download/v1.2.3/MemPulse-win-x64.zip"),
             "v1.2.3"));
         Assert.False(UpdateService.IsExpectedAssetUrl(
-            new Uri("https://github.com.attacker.test/rkfsociety/MemPulse/releases/download/v1.2.3/MemPulse-Setup-x64.exe"),
+            new Uri("https://github.com.attacker.test/rkfsociety/MemPulse/releases/download/v1.2.3/MemPulse-win-x64.zip"),
             "v1.2.3"));
     }
 

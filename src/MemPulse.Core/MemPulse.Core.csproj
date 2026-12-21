@@ -6,4 +6,7 @@
     <AssemblyName>MemPulse.Core</AssemblyName>
     <RootNamespace>MemPulse.Core</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../scripts/apply-update.ps1" LogicalName="MemPulse.ApplyUpdate.ps1" />
+  </ItemGroup>
 </Project>

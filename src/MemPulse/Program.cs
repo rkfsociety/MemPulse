@@ -10,6 +10,7 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (PortableUpdater.RecoverIfNeeded(args)) return 0;
         StartupLog.Initialize();
 
         bool smokeTest = args.Any(a => string.Equals(a, "--startup-smoke-test", StringComparison.OrdinalIgnoreCase));

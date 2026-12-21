@@ -13,7 +13,7 @@ public sealed record AvailableUpdate(Version Version, string Tag, Uri InstallerU
 public sealed class UpdateService
 {
     private const string LatestApi = "https://api.github.com/repos/rkfsociety/MemPulse/releases/latest";
-    private const string InstallerName = "MemPulse-Setup-x64.exe";
+    private const string InstallerName = "MemPulse-win-x64.zip";
     private const string InstallerSha256Name = InstallerName + ".sha256";
     private const string Sha256SumsName = "SHA256SUMS.txt";
     private const int MaxChecksumFileBytes = 64 * 1024;
@@ -240,10 +240,13 @@ public sealed class UpdateService
 
     public async Task<string> DownloadAsync(AvailableUpdate update, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
     {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(5));
+        cancellationToken = timeout.Token;
         if (!IsExpectedAssetUrl(update.InstallerUrl, update.Tag) || update.Sha256.Length != 32)
             throw new InvalidDataException("Некорректные сведения об обновлении.");
 
-        string folder = Path.Combine(Path.GetTempPath(), "MemPulse", "Updates");
+        string folder = Path.Combine(Path.GetTempPath(), "MemPulse", "Updates", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         string destination = Path.Combine(folder, InstallerName);
         string staging = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".download");
@@ -301,18 +304,15 @@ public sealed class UpdateService
                 throw new InvalidDataException("Контрольная сумма обновления не совпадает.");
             progress?.Report(100);
 
-            if (File.Exists(destination))
-            {
-                var backup = destination + ".old";
-                File.Copy(destination, backup, true);
-            }
-            File.Move(staging, destination, true);
+            File.Move(staging, destination);
             return destination;
         }
         finally
         {
             if (File.Exists(staging))
                 File.Delete(staging);
+            if (!File.Exists(destination) && Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any())
+                Directory.Delete(folder);
         }
     }
 }

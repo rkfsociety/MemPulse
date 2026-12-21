@@ -192,7 +192,7 @@ internal sealed class MemPulseRootView : UserControl
                 new TextBlock
                 {
                     Text = "MemPulse",
-                    FontSize = 18,
+                    FontSize = 22,
                     FontWeight = FontWeight.Bold,
                     Foreground = ModuleTheme.TextPrimary
                 },

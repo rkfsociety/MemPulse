@@ -159,10 +159,9 @@ internal sealed class MemPulseRootView : UserControl
     private Control BuildShellLayout()
     {
         var tabTitles = new[] { "Обзор", "Процессы", "Настройки", "О программе" };
-        var tabsPanel = new StackPanel
+        var tabsPanel = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 6,
             VerticalAlignment = VerticalAlignment.Center
         };
 
@@ -173,6 +172,7 @@ internal sealed class MemPulseRootView : UserControl
             {
                 Content = tabTitles[i],
                 Padding = new Thickness(12, 7),
+                Margin = new Thickness(0, 0, 6, 4),
                 CornerRadius = new CornerRadius(8),
                 BorderThickness = new Thickness(1),
                 FontSize = 13,
@@ -199,14 +199,14 @@ internal sealed class MemPulseRootView : UserControl
             }
         };
 
-        var rightActions = new StackPanel
+        var rightActions = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 10,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Right,
             Children = { _headerBadgeBorder, _quickCleanButton }
         };
+        _headerBadgeBorder.Margin = new Thickness(0, 0, 10, 4);
 
         var headerRow = new Grid
         {
@@ -222,6 +222,22 @@ internal sealed class MemPulseRootView : UserControl
 
         headerRow.Children.Add(rightActions);
         Grid.SetColumn(rightActions, 2);
+        int headerMode = 0;
+        headerRow.SizeChanged += (_, e) =>
+        {
+            int mode = e.NewSize.Width < 600 ? 2 : e.NewSize.Width < 1000 ? 1 : 0;
+            if (mode == headerMode) return;
+            headerMode = mode;
+            headerRow.ColumnDefinitions = new ColumnDefinitions(mode == 2 ? "*" : mode == 1 ? "*,Auto" : "Auto,*,Auto");
+            headerRow.RowDefinitions = new RowDefinitions(mode == 2 ? "Auto,Auto,Auto" : mode == 1 ? "Auto,Auto" : "Auto");
+            Grid.SetColumn(tabsPanel, mode == 0 ? 1 : 0);
+            Grid.SetColumnSpan(tabsPanel, mode == 1 ? 2 : 1);
+            Grid.SetColumn(rightActions, mode == 2 ? 0 : mode == 1 ? 1 : 2);
+            Grid.SetRow(tabsPanel, mode == 0 ? 0 : mode == 1 ? 1 : 2);
+            Grid.SetRow(rightActions, mode == 2 ? 1 : 0);
+            tabsPanel.HorizontalAlignment = mode == 0 ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+            rightActions.HorizontalAlignment = mode == 2 ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        };
 
         var headerBorder = new Border
         {
@@ -234,6 +250,8 @@ internal sealed class MemPulseRootView : UserControl
 
         _scrollViewer.Content = new Border
         {
+            MaxWidth = 1200,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(20, 16, 20, 22),
             Child = _pageHost
         };
@@ -299,6 +317,7 @@ internal sealed class MemPulseRootView : UserControl
         AddMetricBox(metricsGrid, 1, "Доступно", _metricAvailable);
         AddMetricBox(metricsGrid, 2, OperatingSystem.IsLinux() ? "Swap" : "Фиксация (Commit)", _metricPageFile);
         AddMetricBox(metricsGrid, 3, "Процессов", _metricProcessCount);
+        MakeResponsive(metricsGrid, 4, 520);
 
         var infoStack = new StackPanel
         {
@@ -323,6 +342,17 @@ internal sealed class MemPulseRootView : UserControl
         };
         gaugeGrid.Children.Add(infoStack);
         Grid.SetColumn(infoStack, 1);
+        bool compactGauge = false;
+        gaugeGrid.SizeChanged += (_, e) =>
+        {
+            bool compact = e.NewSize.Width < 600;
+            if (compact == compactGauge) return;
+            compactGauge = compact;
+            gaugeGrid.ColumnDefinitions = new ColumnDefinitions(compact ? "*" : "Auto,*");
+            gaugeGrid.RowDefinitions = new RowDefinitions(compact ? "Auto,Auto" : "Auto");
+            Grid.SetColumn(infoStack, compact ? 0 : 1);
+            Grid.SetRow(infoStack, compact ? 1 : 0);
+        };
 
         var heroCard = ModuleTheme.CreateCard(gaugeGrid);
 
@@ -359,6 +389,7 @@ internal sealed class MemPulseRootView : UserControl
         Grid.SetColumn(chartCard, 0);
         middleGrid.Children.Add(optionsCard);
         Grid.SetColumn(optionsCard, 1);
+        MakeResponsive(middleGrid, 2, 650);
 
         // Bottom row: Top 5 consumers + History
         var topProcsCard = ModuleTheme.CreateCard(new StackPanel
@@ -390,11 +421,31 @@ internal sealed class MemPulseRootView : UserControl
         Grid.SetColumn(topProcsCard, 0);
         bottomGrid.Children.Add(historyCard);
         Grid.SetColumn(historyCard, 1);
+        MakeResponsive(bottomGrid, 2, 650);
 
         return new StackPanel
         {
             Spacing = 14,
             Children = { heroCard, middleGrid, bottomGrid }
+        };
+    }
+
+    private static void MakeResponsive(Grid grid, int columns, double threshold)
+    {
+        bool compact = false;
+        grid.SizeChanged += (_, e) =>
+        {
+            bool next = e.NewSize.Width < threshold;
+            if (next == compact) return;
+            compact = next;
+            int count = compact ? (columns == 4 ? 2 : 1) : columns;
+            grid.ColumnDefinitions = new ColumnDefinitions(string.Join(",", Enumerable.Repeat("*", count)));
+            grid.RowDefinitions = new RowDefinitions(string.Join(",", Enumerable.Repeat("Auto", (grid.Children.Count + count - 1) / count)));
+            for (int i = 0; i < grid.Children.Count; i++)
+            {
+                Grid.SetColumn(grid.Children[i], i % count);
+                Grid.SetRow(grid.Children[i], i / count);
+            }
         };
     }
 

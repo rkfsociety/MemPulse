@@ -150,6 +150,12 @@ jobs:
           ./scripts/build-installer.ps1
           ./scripts/package-module.ps1 -Rid win-x64 -OutputDir dist
 
+      - name: Test isolated Inno lifecycle
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/test-inno-lifecycle.ps1 -Product MemPulse -AppId CA4E1937-68E0-4468-A822-209EE88C4C3F -SetupPath dist/MemPulse-Setup-x64.exe -Executable MemPulse.exe
+
       - uses: actions/upload-artifact@v7
         with:
           name: windows-release-assets

@@ -55,3 +55,28 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:StartMemPulse}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+
+function PrepareToInstall(var NeedsRestart: Boolean): string;
+var
+  RegisteredDir: string;
+  SameInstallation: Boolean;
+begin
+  Result := '';
+  if not FileExists(ExpandConstant('{app}\MemPulse.exe')) then
+    Exit;
+  SameInstallation := RegQueryStringValue(HKCU,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{CA4E1937-68E0-4468-A822-209EE88C4C3F}_is1',
+    'Inno Setup: App Path', RegisteredDir);
+  if SameInstallation then
+    SameInstallation := CompareText(RemoveBackslashUnlessRoot(RegisteredDir),
+      RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) = 0;
+  if SameInstallation or (ExpandConstant('{param:allowportable|0}') = '1') then
+    Exit;
+  if WizardSilent then
+    Result := 'Для перехода с Portable требуется явное согласие.'
+  else if MsgBox('В каталоге найдена автономная копия. Установить приложение в этот каталог?',
+    mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
+    Result := 'Установка отменена.';
+end;

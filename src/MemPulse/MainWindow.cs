@@ -333,6 +333,14 @@ internal sealed class MainWindow : Window
             try
             {
                 var service = new UpdateService();
+                if (PulseInstallation.InstalledUpdate.IsInstalled("CA4E1937-68E0-4468-A822-209EE88C4C3F"))
+                {
+                    PulseInstallation.InstalledUpdate.Start("MemPulse", "CA4E1937-68E0-4468-A822-209EE88C4C3F",
+                        "MemPulse-Setup-x64.exe", "MemPulse.exe", winUpdate.Version);
+                    _allowClose = true;
+                    Close();
+                    return;
+                }
                 string archive = await service.DownloadAsync(winUpdate);
                 string directory = Path.GetDirectoryName(archive)!;
                 try

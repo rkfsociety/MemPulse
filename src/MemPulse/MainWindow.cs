@@ -33,6 +33,7 @@ internal sealed class MainWindow : Window
     };
 
     private StandaloneDialogService? _dialogService;
+    private readonly Button _releaseButton = new() { Content = "Список изменений", IsVisible = false };
     private StandaloneHostContext? _hostContext;
     private WindowsGlobalHotkey? _hotkey;
     private TrayIcon? _trayIcon;
@@ -41,6 +42,7 @@ internal sealed class MainWindow : Window
     private ReleaseInfo? _pendingLinuxUpdate;
     private bool _allowClose;
     private bool _disposed;
+    private string? _smokeDirectory;
     private int _lastTrayPercent = -1;
     private bool _lastTrayCleaning;
 
@@ -60,8 +62,20 @@ internal sealed class MainWindow : Window
         {
             RowDefinitions = new RowDefinitions("Auto,*")
         };
-        contentGrid.Children.Add(_updateBannerButton);
-        Grid.SetRow(_updateBannerButton, 0);
+        var updateActions = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+            Spacing = 8,
+            Children = { _releaseButton, _updateBannerButton }
+        };
+        _releaseButton.Click += (_, _) =>
+        {
+            var uri = _pendingWindowsUpdate?.ReleaseUrl ?? _pendingLinuxUpdate?.ReleaseUrl;
+            if (uri is not null && uri.Scheme == "https" && uri.Host == "github.com") OpenUrl(uri.AbsoluteUri);
+        };
+        contentGrid.Children.Add(updateActions);
+        Grid.SetRow(updateActions, 0);
 
         contentGrid.Children.Add(_moduleHost);
         Grid.SetRow(_moduleHost, 1);
@@ -88,25 +102,33 @@ internal sealed class MainWindow : Window
             OnSnapshotUpdated,
             OnSettingsChanged,
             () => CheckForUpdatesAsync(interactive: true),
-            OpenLogsDirectoryAsync);
+            OpenLogsDirectoryAsync, isolatedDirectory: _smokeDirectory);
 
         await _module.InitializeAsync(_hostContext);
         _currentSettings = await _hostContext.Settings.LoadAsync<AppSettings>("settings") ?? new AppSettings();
 
         _moduleHost.Content = _module.CreateView();
-        SetupTrayIcon();
+        if (!App.IsSmokeTestMode) SetupTrayIcon();
 
-        if (_currentSettings.CheckForUpdates)
+        if (!App.IsSmokeTestMode && _currentSettings.CheckForUpdates)
             _ = CheckForUpdatesAsync(interactive: false);
     }
 
     public async Task<bool> RunSmokeTestAsync()
     {
-        await InitializeHostAsync();
-        var summary = await _module.GetSummaryAsync();
-        await _module.DisposeAsync();
-        _disposed = true;
-        return summary is not null && !string.IsNullOrWhiteSpace(summary.Headline);
+        _smokeDirectory = Directory.CreateTempSubdirectory("mempulse-smoke-").FullName;
+        try
+        {
+            await InitializeHostAsync();
+            var summary = await _module.GetSummaryAsync();
+            return _moduleHost.Content is not null && summary is not null && !string.IsNullOrWhiteSpace(summary.Headline);
+        }
+        finally
+        {
+            await _module.DisposeAsync();
+            _disposed = true;
+            Directory.Delete(_smokeDirectory, recursive: true);
+        }
     }
 
     private void OnWindowOpened(object? sender, EventArgs e)
@@ -271,6 +293,7 @@ internal sealed class MainWindow : Window
                     {
                         _updateBannerButton.Content = $"Доступна версия v{update.Version.ToString(3)} — Установить";
                         _updateBannerButton.IsVisible = true;
+                        _releaseButton.IsVisible = true;
                     });
 
                     if (interactive)
@@ -293,6 +316,7 @@ internal sealed class MainWindow : Window
                     {
                         _updateBannerButton.Content = $"Доступна версия {release.Tag} — Открыть релиз";
                         _updateBannerButton.IsVisible = true;
+                        _releaseButton.IsVisible = true;
                     });
 
                     if (interactive)
@@ -310,7 +334,10 @@ internal sealed class MainWindow : Window
         {
             StartupLog.Warn($"Не удалось проверить обновления: {ex.Message}");
             if (interactive)
+                {
                 await _dialogService.ShowErrorAsync("Ошибка проверки обновлений", ex.Message);
+                throw;
+            }
         }
     }
 
@@ -335,13 +362,25 @@ internal sealed class MainWindow : Window
                 var service = new UpdateService();
                 if (PulseInstallation.InstalledUpdate.IsInstalled("CA4E1937-68E0-4468-A822-209EE88C4C3F"))
                 {
-                    PulseInstallation.InstalledUpdate.Start("MemPulse", "CA4E1937-68E0-4468-A822-209EE88C4C3F",
-                        "MemPulse-Setup-x64.exe", "MemPulse.exe", winUpdate.Version);
+                    var progress = new Progress<(long Bytes, long? Total)>(p =>
+                    {
+                        string total = p.Total is > 0 ? $" / {p.Total.Value / 1048576.0:F1} МиБ ({100.0 * p.Bytes / p.Total.Value:F0}%)" : "";
+                        _updateBannerButton.Content = $"Скачивание {p.Bytes / 1048576.0:F1} МиБ{total}";
+                    });
+                    _updateBannerButton.IsEnabled = false;
+                    await PulseInstallation.InstalledUpdate.StartAsync("MemPulse", "CA4E1937-68E0-4468-A822-209EE88C4C3F",
+                        "MemPulse-Setup-x64.exe", "MemPulse.exe", winUpdate.Version, progress);
                     _allowClose = true;
                     Close();
                     return;
                 }
-                string archive = await service.DownloadAsync(winUpdate);
+                _updateBannerButton.IsEnabled = false;
+                var transfer = new Progress<(long Bytes, long? Total)>(p =>
+                {
+                    string total = p.Total is > 0 ? $" / {p.Total.Value / 1048576.0:F1} МиБ ({100.0 * p.Bytes / p.Total.Value:F0}%)" : "";
+                    _updateBannerButton.Content = $"Скачивание {p.Bytes / 1048576.0:F1} МиБ{total}";
+                });
+                string archive = await service.DownloadAsync(winUpdate, transfer: transfer);
                 string directory = Path.GetDirectoryName(archive)!;
                 try
                 {
@@ -357,8 +396,10 @@ internal sealed class MainWindow : Window
             }
             catch (Exception ex)
             {
+                _updateBannerButton.Content = "Повторить установку";
                 await _dialogService.ShowErrorAsync("Не удалось установить обновление", ex.Message);
             }
+            finally { _updateBannerButton.IsEnabled = true; }
             return;
         }
 

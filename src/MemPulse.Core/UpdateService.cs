@@ -238,7 +238,7 @@ public sealed class UpdateService
         return new string(buffer, 0, read);
     }
 
-    public async Task<string> DownloadAsync(AvailableUpdate update, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
+    public async Task<string> DownloadAsync(AvailableUpdate update, IProgress<double>? progress = null, CancellationToken cancellationToken = default, IProgress<(long Bytes, long? Total)>? transfer = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(5));
@@ -281,13 +281,14 @@ public sealed class UpdateService
                     sha.AppendData(buffer, 0, count);
                     await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
 
-                    if (declared > 0 && progress != null)
+                    if (progress != null || transfer != null)
                     {
                         var now = Stopwatch.GetTimestamp();
                         var elapsedMs = (now - lastReport) * 1000 / Stopwatch.Frequency;
                         if (elapsedMs >= ProgressReportIntervalMs)
                         {
-                            progress.Report(Math.Clamp((double)downloaded / declared.Value * 100, 0, 100));
+                            transfer?.Report((downloaded, declared));
+                            if (declared > 0) progress?.Report(Math.Clamp((double)downloaded / declared.Value * 100, 0, 100));
                             lastReport = now;
                         }
                     }
@@ -303,6 +304,7 @@ public sealed class UpdateService
             if (!CryptographicOperations.FixedTimeEquals(sha.GetHashAndReset(), update.Sha256))
                 throw new InvalidDataException("Контрольная сумма обновления не совпадает.");
             progress?.Report(100);
+            transfer?.Report((downloaded, declared));
 
             File.Move(staging, destination);
             return destination;

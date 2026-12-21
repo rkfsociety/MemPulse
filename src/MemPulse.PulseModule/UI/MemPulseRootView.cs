@@ -1,4 +1,5 @@
 using Avalonia;
+using PulseFeedback;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
@@ -452,7 +453,7 @@ internal sealed class MemPulseRootView : UserControl
     private Control BuildProcessesPage()
     {
         var refreshBtn = ModuleTheme.CreateSecondaryButton("Обновить");
-        refreshBtn.Click += async (_, _) => await _controller.RefreshOnceAsync();
+        ActionFeedback.Bind(refreshBtn, "Обновляю…", () => _controller.RefreshOnceAsync(), _statusBanner);
 
         var toolbar = new Grid
         {
@@ -663,7 +664,7 @@ internal sealed class MemPulseRootView : UserControl
             if (bridge.SupportsSelfUpdate)
             {
                 var checkUpdatesBtn = ModuleTheme.CreatePrimaryButton("Проверить обновления");
-                checkUpdatesBtn.Click += async (_, _) => await bridge.CheckForUpdatesAsync();
+                ActionFeedback.Bind(checkUpdatesBtn, "Проверяю обновления…", () => bridge.CheckForUpdatesAsync(), _statusBanner);
                 buttons.Children.Add(checkUpdatesBtn);
             }
 
@@ -1098,7 +1099,7 @@ internal sealed class MemPulseRootView : UserControl
         var trimTarget = group.Members[0];
         var trimBtn = ModuleTheme.CreateCompactButton("Сжать RAM");
         trimBtn.IsEnabled = !_controller.IsCleaning;
-        trimBtn.Click += async (_, _) => await _controller.TrimProcessAsync(trimTarget);
+        ActionFeedback.Bind(trimBtn, "Очищаю…", () => _controller.TrimProcessAsync(trimTarget), _statusBanner);
         row.Children.Add(trimBtn);
         Grid.SetColumn(trimBtn, 4);
 
@@ -1141,7 +1142,7 @@ internal sealed class MemPulseRootView : UserControl
 
                     var memberTrim = ModuleTheme.CreateCompactButton("Сжать PID");
                     memberTrim.IsEnabled = !_controller.IsCleaning;
-                    memberTrim.Click += async (_, _) => await _controller.TrimProcessAsync(member);
+                    ActionFeedback.Bind(memberTrim, "Очищаю…", () => _controller.TrimProcessAsync(member), _statusBanner);
                     memberGrid.Children.Add(memberTrim);
                     Grid.SetColumn(memberTrim, 2);
 

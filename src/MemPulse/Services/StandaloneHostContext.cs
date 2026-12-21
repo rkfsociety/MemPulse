@@ -27,11 +27,14 @@ internal sealed class StandaloneSettingsStore : IPulseSettingsStore
     private readonly SettingsStore _legacySettingsStore;
     private readonly string _dataDirectory;
 
-    public StandaloneSettingsStore(string dataDirectory, IPulseLogger logger)
+    private readonly bool _useLegacy;
+
+    public StandaloneSettingsStore(string dataDirectory, IPulseLogger logger, bool useLegacy = true)
     {
         _dataDirectory = dataDirectory;
+        _useLegacy = useLegacy;
         _legacySettingsStore = new SettingsStore(
-            SettingsStore.DefaultStandalonePath,
+            useLegacy ? SettingsStore.DefaultStandalonePath : Path.Combine(dataDirectory, "settings.json"),
             (msg, ex) => logger.Error(msg, ex));
     }
 
@@ -39,7 +42,7 @@ internal sealed class StandaloneSettingsStore : IPulseSettingsStore
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (string.Equals(key, "settings", StringComparison.OrdinalIgnoreCase) && typeof(T) == typeof(AppSettings))
+        if (_useLegacy && string.Equals(key, "settings", StringComparison.OrdinalIgnoreCase) && typeof(T) == typeof(AppSettings))
         {
             var settings = _legacySettingsStore.Load();
             return Task.FromResult<T?>(settings as T);
@@ -64,7 +67,7 @@ internal sealed class StandaloneSettingsStore : IPulseSettingsStore
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (string.Equals(key, "settings", StringComparison.OrdinalIgnoreCase) && value is AppSettings settings)
+        if (_useLegacy && string.Equals(key, "settings", StringComparison.OrdinalIgnoreCase) && value is AppSettings settings)
         {
             _legacySettingsStore.Save(settings);
             return Task.CompletedTask;
@@ -92,7 +95,7 @@ internal sealed class StandaloneSettingsStore : IPulseSettingsStore
     public Task DeleteAsync(string key, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string path = string.Equals(key, "settings", StringComparison.OrdinalIgnoreCase)
+        string path = _useLegacy && string.Equals(key, "settings", StringComparison.OrdinalIgnoreCase)
             ? SettingsStore.DefaultStandalonePath
             : ResolveKeyPath(key);
 
@@ -214,10 +217,10 @@ internal sealed class StandaloneHostContext : IPulseHostContext, IStandaloneHost
         Action<AppSettings> onSettingsChanged,
         Func<Task> onCheckUpdates,
         Func<Task> onOpenLogs,
-        Action? onSummaryRefresh = null)
+        Action? onSummaryRefresh = null, string? isolatedDirectory = null)
     {
         ModuleId = "mempulse";
-        ModuleDataDirectory = Path.GetDirectoryName(SettingsStore.DefaultStandalonePath)
+        ModuleDataDirectory = isolatedDirectory ?? Path.GetDirectoryName(SettingsStore.DefaultStandalonePath)
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MemPulse");
         ModuleInstallDirectory = AppContext.BaseDirectory;
         HostVersion = typeof(StandaloneHostContext).Assembly.GetName().Version ?? new Version(0, 2, 42);
@@ -226,7 +229,7 @@ internal sealed class StandaloneHostContext : IPulseHostContext, IStandaloneHost
         Dialogs = dialogs;
         Logger = logger;
         Elevation = new StandaloneElevationService(logger);
-        Settings = new StandaloneSettingsStore(ModuleDataDirectory, logger);
+        Settings = new StandaloneSettingsStore(ModuleDataDirectory, logger, isolatedDirectory is null);
 
         _onSnapshotUpdated = onSnapshotUpdated;
         _onSettingsChanged = onSettingsChanged;
@@ -251,7 +254,7 @@ internal sealed class StandaloneHostContext : IPulseHostContext, IStandaloneHost
     public IPulseLogger Logger { get; }
     public IPulseSettingsStore Settings { get; }
 
-    public bool SupportsWindowsStartup => OperatingSystem.IsWindows();
+    public bool SupportsWindowsStartup => OperatingSystem.IsWindows() && !App.IsSmokeTestMode;
     public bool SupportsTrayAndHotkey => true;
     public bool SupportsSelfUpdate => true;
 

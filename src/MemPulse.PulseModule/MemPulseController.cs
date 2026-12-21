@@ -184,7 +184,7 @@ internal sealed class MemPulseController : IAsyncDisposable
         if (_disposed)
             return;
 
-        if (!await _refreshGate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+        if (!await _refreshGate.WaitAsync(forceProcesses ? Timeout.Infinite : 0, cancellationToken).ConfigureAwait(false))
             return;
 
         try
@@ -206,7 +206,7 @@ internal sealed class MemPulseController : IAsyncDisposable
                 return;
             }
 
-            int mode = _processViewMode;
+            int mode = forceProcesses ? Math.Max(1, _processViewMode) : _processViewMode;
             bool readProcesses = mode != 0 && (forceProcesses || _lastProcessSampleUtc == DateTime.MinValue ||
                 DateTime.UtcNow - _lastProcessSampleUtc >= TimeSpan.FromSeconds(mode == 2 ? _settings.RefreshSeconds : 10));
             var (usage, groups) = await Task.Run(() =>
@@ -235,6 +235,7 @@ internal sealed class MemPulseController : IAsyncDisposable
                 _standaloneBridge?.OnSnapshotUpdated(usage, _settings, _isCleaning);
                 _context.RequestSummaryRefresh();
             }
+            if (forceProcesses) StatusBannerText = $"Список процессов обновлён в {DateTime.Now:HH:mm:ss}.";
             NotifyStateChanged();
 
             UpdateAutoHeartbeat(usage);
@@ -245,6 +246,7 @@ internal sealed class MemPulseController : IAsyncDisposable
         catch (Exception ex)
         {
             _context.Logger.Error("Ошибка обновления телеметрии памяти.", ex);
+            if (forceProcesses) throw;
         }
         finally
         {

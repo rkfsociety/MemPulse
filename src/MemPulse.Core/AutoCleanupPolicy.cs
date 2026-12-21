@@ -8,6 +8,20 @@ public static class AutoCleanupPolicy
     public const int MinCooldownMinutes = 5;
     public const int MaxCooldownMinutes = 120;
     public const long LowYieldThresholdBytes = 32L * 1024 * 1024;
+    public const long MinimumTargetWorkingBytes = 256L * 1024 * 1024;
+    public const long MaxAutomaticWindowsWorkingBytes = 512L * 1024 * 1024;
+
+    public static List<string> NormalizeTargets(IEnumerable<string>? names) =>
+        ProcessExclusion.NormalizeList(names)
+            .Where(name => name.Length <= 96 && !name.Any(char.IsControl))
+            .Take(32).ToList();
+
+    public static bool IsIdleTarget(long workingBytes, TimeSpan previousCpu, TimeSpan currentCpu) =>
+        workingBytes >= MinimumTargetWorkingBytes && currentCpu >= previousCpu &&
+        currentCpu - previousCpu <= TimeSpan.FromMilliseconds(100);
+
+    public static int EffectiveCooldown(int minutes, long? observedGain) =>
+        observedGain is >= 0 and < LowYieldThresholdBytes ? Math.Min(MaxCooldownMinutes * 2, minutes * 2) : minutes;
 
     public static bool ShouldCleanSmart(
         double usedPercent,
@@ -33,9 +47,7 @@ public static class AutoCleanupPolicy
         if (lastAttemptUtc == DateTime.MinValue)
             return true;
 
-        int effectiveCooldown = lastFreedBytes is >= 0 and < LowYieldThresholdBytes
-            ? Math.Min(MaxCooldownMinutes * 2, cooldownMinutes * 2)
-            : cooldownMinutes;
+        int effectiveCooldown = EffectiveCooldown(cooldownMinutes, lastFreedBytes);
 
         return utcNow - lastAttemptUtc >= TimeSpan.FromMinutes(effectiveCooldown);
     }

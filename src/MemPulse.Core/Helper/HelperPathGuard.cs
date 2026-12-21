@@ -31,12 +31,6 @@ public static partial class HelperPathGuard
         return fullDir;
     }
 
-    public static string ResolveSafeReportPath(string dataDirectory, string? candidatePath) =>
-        ResolveSafeFileInDirectory(dataDirectory, candidatePath, SafeReportNameRegex(), "файла отчёта");
-
-    public static string ResolveSafeExcludeFilePath(string dataDirectory, string? candidatePath) =>
-        ResolveSafeFileInDirectory(dataDirectory, candidatePath, SafeExcludeNameRegex(), "файла исключений");
-
     public static string ResolveSafeMarkerPath(string dataDirectory, string? candidatePath) =>
         ResolveSafeFileInDirectory(dataDirectory, candidatePath, SafeMarkerNameRegex(), "файла маркера");
 
@@ -128,12 +122,6 @@ public static partial class HelperPathGuard
         if ((attrs & FileAttributes.ReparsePoint) != 0)
             throw new UnauthorizedAccessException($"Обнаружен symlink или reparse point: «{fullPath}».");
     }
-
-    [GeneratedRegex(@"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}\.json$")]
-    private static partial Regex SafeReportNameRegex();
-
-    [GeneratedRegex(@"^mempulse-exclude-[a-fA-F0-9]{32}\.json$")]
-    private static partial Regex SafeExcludeNameRegex();
 
     [GeneratedRegex(@"^mempulse-auto-[a-fA-F0-9]{32}\.marker$")]
     private static partial Regex SafeMarkerNameRegex();

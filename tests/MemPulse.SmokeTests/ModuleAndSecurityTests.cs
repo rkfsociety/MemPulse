@@ -150,6 +150,10 @@ public sealed class ModuleAndSecurityTests
             Assert.Equal(reads, monitor.ProcessReads);
 
             controller.ActivateView();
+            for (int i = 0; i < 100 && monitor.ProcessReads == reads; i++)
+                await Task.Delay(10);
+            Assert.Equal(reads + 1, monitor.ProcessReads);
+            controller.DeactivateView();
             await controller.PollAsync();
             Assert.Equal(reads + 1, monitor.ProcessReads);
         }
@@ -190,91 +194,37 @@ public sealed class ModuleAndSecurityTests
     }
 
     [Fact]
-    public void HelperCli_RejectsTraversalOutOfRootInvalidNamesAndBadFlags()
+    public void HelperCli_ValidatesCommandsAndRejectsUnsafeMarkers()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), "mempulse-helpertest-" + Guid.NewGuid().ToString("N"));
-        string tmpSub = Path.Combine(tempDir, "tmp");
-        Directory.CreateDirectory(tmpSub);
+        var directory = Directory.CreateTempSubdirectory("mempulse-cli-");
         try
         {
             string id = Guid.NewGuid().ToString("N");
-            string validReport = Path.Combine(tmpSub, $"report-{id}.json");
-            string validExclude = Path.Combine(tmpSub, $"mempulse-exclude-{id}.json");
-            string validMarker = Path.Combine(tmpSub, $"mempulse-auto-{id}.marker");
-
-            var parsedClean = HelperCli.Parse([
-                "--clean-cache", "--standby",
-                "--data-dir", tempDir,
-                "--report", validReport,
-                "--exclude-file", validExclude
-            ]);
-            Assert.Equal(HelperCommandMode.CleanCache, parsedClean.Mode);
-            Assert.True(parsedClean.Standby);
-
-            var parsedAuto = HelperCli.Parse([
-                "--auto-clean",
-                "--threshold", "85",
-                "--cooldown", "15",
-                "--parent-pid", "123",
-                "--parent-ticks", "4567",
-                "--data-dir", tempDir,
-                "--marker", validMarker,
-                "--report", validReport
-            ]);
-            Assert.Equal(HelperCommandMode.AutoClean, parsedAuto.Mode);
-            Assert.Equal(85, parsedAuto.Threshold);
-
-            // Relative data-dir rejected
-            Assert.ThrowsAny<Exception>(() => HelperCli.Parse([
-                "--clean-cache", "--standby", "--data-dir", "relative/dir", "--report", validReport
-            ]));
-
-            // Traversal '..' rejected
-            Assert.ThrowsAny<Exception>(() => HelperCli.Parse([
-                "--clean-cache", "--standby", "--data-dir", tempDir, "--report", Path.Combine(tempDir, "..", $"report-{id}.json")
-            ]));
-
-            // Out-of-root report rejected
-            Assert.ThrowsAny<Exception>(() => HelperCli.Parse([
-                "--clean-cache", "--standby", "--data-dir", tempDir, "--report", Path.Combine(Path.GetTempPath(), $"report-{id}.json")
-            ]));
-
-            // Arbitrary filename rejected for exclude/marker/report
-            Assert.ThrowsAny<Exception>(() => HelperCli.Parse([
-                "--clean-cache", "--workingsets", "--data-dir", tempDir, "--report", validReport,
-                "--exclude-file", Path.Combine(tmpSub, "not-an-exclude-name.txt")
-            ]));
-
-            Assert.ThrowsAny<Exception>(() => HelperCli.Parse([
-                "--auto-clean", "--threshold", "85", "--cooldown", "15", "--parent-pid", "1", "--parent-ticks", "2",
-                "--data-dir", tempDir, "--marker", Path.Combine(tmpSub, "evil.sh"), "--report", validReport
-            ]));
-
-            // Windows Alternate Data Stream syntax rejected
-            if (OperatingSystem.IsWindows())
-            {
-                Assert.ThrowsAny<Exception>(() => HelperCli.Parse([
-                    "--clean-cache", "--standby", "--data-dir", tempDir, "--report", validReport + ":hidden"
-                ]));
-            }
-
-            // Invalid bounds / unknown flags rejected
-            Assert.ThrowsAny<Exception>(() => HelperCli.Parse([
-                "--trim-process", "0", "--data-dir", tempDir, "--report", validReport
-            ]));
-            Assert.ThrowsAny<Exception>(() => HelperCli.Parse([
-                "--clean-cache", "--standby", "--unknown-flag", "--data-dir", tempDir, "--report", validReport
-            ]));
-            Assert.ThrowsAny<Exception>(() => HelperCli.Parse([
-                "--auto-clean", "--threshold", "50", "--cooldown", "15", "--parent-pid", "1", "--parent-ticks", "2",
-                "--data-dir", tempDir, "--marker", validMarker, "--report", validReport
-            ]));
+            string marker = Path.Combine(directory.FullName, $"mempulse-auto-{id}.marker");
+            string pipe = HelperReportChannel.CreateName();
+            var args = HelperCommandBuilder.BuildAutoCleanArgs(85, 15, 123, 4567,
+                directory.FullName, marker, ["example"], pipe).ToArray();
+            var parsed = HelperCli.Parse(args);
+            Assert.Equal(HelperCommandMode.AutoClean, parsed.Mode);
+            Assert.Equal(85, parsed.Threshold);
+            Assert.Equal(["example"], parsed.Targets);
+            Assert.Equal(HelperCommandMode.TrimProcess,
+                HelperCli.Parse(HelperCommandBuilder.BuildTrimArgs(123, 4567, pipe).ToArray()).Mode);
+            Assert.Throws<ArgumentException>(() => HelperCli.Parse([.. args, "--pipe", pipe]));
+            Assert.Throws<ArgumentException>(() => HelperCli.Parse(["--trim-process", "123", "--pipe", pipe]));
+            Assert.Throws<ArgumentException>(() => HelperCli.Parse(["--clean-cache", "--pipe", pipe]));
+            Assert.Throws<ArgumentException>(() => HelperCli.Parse(
+                HelperCommandBuilder.BuildAutoCleanArgs(69, 15, 123, 4567,
+                    directory.FullName, marker, ["example"], pipe).ToArray()));
+            Assert.ThrowsAny<Exception>(() => HelperCli.Parse(
+                HelperCommandBuilder.BuildAutoCleanArgs(85, 15, 123, 4567,
+                    directory.FullName, Path.Combine(directory.FullName, "..", $"mempulse-auto-{id}.marker"),
+                    ["example"], pipe).ToArray()));
+            Assert.Throws<UnauthorizedAccessException>(() => HelperCli.Parse(
+                HelperCommandBuilder.BuildAutoCleanArgs(85, 15, 123, 4567,
+                    directory.FullName, Path.Combine(directory.FullName, "evil.sh"), ["example"], pipe).ToArray()));
         }
-        finally
-        {
-            if (Directory.Exists(tempDir))
-                Directory.Delete(tempDir, recursive: true);
-        }
+        finally { directory.Delete(true); }
     }
 
     [Fact]
@@ -303,9 +253,9 @@ public sealed class ModuleAndSecurityTests
                 return;
             }
 
-            string reportPath = Path.Combine(linkDir, $"report-{Guid.NewGuid():N}.json");
+            string reportPath = Path.Combine(linkDir, $"mempulse-auto-{Guid.NewGuid():N}.marker");
             Assert.Throws<UnauthorizedAccessException>(() =>
-                HelperPathGuard.ResolveSafeReportPath(tempDir, reportPath));
+                HelperPathGuard.ResolveSafeMarkerPath(tempDir, reportPath));
         }
         finally
         {

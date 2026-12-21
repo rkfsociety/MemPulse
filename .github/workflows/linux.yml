@@ -29,6 +29,11 @@ jobs:
       - name: Run unit and security tests
         run: dotnet test MemPulse.sln -c Release --no-build
 
+      - name: Verify restricted Linux helper against an isolated test process
+        env:
+          MEMPULSE_PRIVILEGE_TEST: '1'
+        run: dotnet test tests/MemPulse.SmokeTests -c Release --no-build --filter FullyQualifiedName~LinuxPrivilegeTests
+
       - name: Smoke test Linux graphical startup under Xvfb
         run: xvfb-run -a dotnet run --project src/MemPulse/MemPulse.csproj -c Release -- --startup-smoke-test
 

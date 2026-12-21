@@ -59,7 +59,7 @@ public static class PlatformServices
     public static IFullscreenDetector CreateFullscreenDetector() =>
         OperatingSystem.IsWindows()
             ? new Windows.WindowsFullscreenDetector()
-            : new NullFullscreenDetector();
+            : OperatingSystem.IsLinux() ? new Linux.LinuxFullscreenDetector() : new NullFullscreenDetector();
 
     public static IProcessIconProvider CreateProcessIconProvider() =>
         OperatingSystem.IsWindows()

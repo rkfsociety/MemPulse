@@ -30,7 +30,7 @@ public sealed record CleanupHistoryEntry(
     }
 
     public string DisplayLine =>
-        $"{Timestamp.LocalDateTime:HH:mm:ss} · {Reason} · {FreedText}";
+        $"{Timestamp.LocalDateTime:HH:mm:ss} · {Reason} · Δ ОЗУ {FreedText}";
 }
 
 /// <summary>Bounded in-memory history of recent memory cleanups.</summary>
@@ -38,28 +38,33 @@ public sealed class CleanupHistoryLog
 {
     private readonly int _capacity;
     private readonly List<CleanupHistoryEntry> _entries = [];
+    private readonly object _gate = new();
 
     public CleanupHistoryLog(int capacity = 10)
     {
         _capacity = Math.Max(1, capacity);
     }
 
-    public IReadOnlyList<CleanupHistoryEntry> Entries => _entries;
+    public IReadOnlyList<CleanupHistoryEntry> Entries { get { lock (_gate) return _entries.ToArray(); } }
 
-    public CleanupHistoryEntry? Latest => _entries.Count > 0 ? _entries[0] : null;
+    public CleanupHistoryEntry? Latest { get { lock (_gate) return _entries.Count > 0 ? _entries[0] : null; } }
 
     public void Record(CleanupHistoryEntry entry)
     {
-        _entries.Insert(0, entry);
-        if (_entries.Count > _capacity)
-            _entries.RemoveRange(_capacity, _entries.Count - _capacity);
+        lock (_gate)
+        {
+            _entries.Insert(0, entry);
+            if (_entries.Count > _capacity)
+                _entries.RemoveRange(_capacity, _entries.Count - _capacity);
+        }
     }
+
+    public void Clear() { lock (_gate) _entries.Clear(); }
 
     public string FormatCompact(int maxLines = 3)
     {
-        if (_entries.Count == 0)
-            return "Очисток в этой сессии ещё не было.";
-
-        return string.Join(Environment.NewLine, _entries.Take(maxLines).Select(e => e.DisplayLine));
+        lock (_gate)
+            return _entries.Count == 0 ? "Очисток в этой сессии ещё не было." :
+                string.Join(Environment.NewLine, _entries.Take(maxLines).Select(e => e.DisplayLine));
     }
 }

@@ -46,7 +46,7 @@ internal sealed class MemPulseRootView : UserControl
         Padding = new Thickness(10, 5),
         VerticalAlignment = VerticalAlignment.Center
     };
-    private readonly Button _quickCleanButton = ModuleTheme.CreatePrimaryButton("Очистить память");
+    private readonly Button _quickCleanButton = ModuleTheme.CreatePrimaryButton("Выбрать процесс");
 
     // Overview elements
     private readonly TextBlock _overviewRamHeadline = new() { FontSize = 20, FontWeight = FontWeight.Bold, Foreground = ModuleTheme.TextPrimary };
@@ -58,9 +58,6 @@ internal sealed class MemPulseRootView : UserControl
     private readonly TextBlock _statusBanner = ModuleTheme.CreateMutedLabel("Готово к работе", 12);
     private readonly StackPanel _historyRows = new() { Spacing = 6 };
     private readonly StackPanel _topProcessRows = new() { Spacing = 6 };
-    private readonly CheckBox _optStandby = new() { Content = "Кэш ожидания (Standby List)", IsChecked = true, Foreground = ModuleTheme.TextPrimary };
-    private readonly CheckBox _optWorkingSets = new() { Content = "Рабочие наборы процессов (Working Sets)", IsChecked = false, Foreground = ModuleTheme.TextPrimary };
-    private readonly CheckBox _optModified = new() { Content = "Изменённые страницы (Modified Pages)", IsChecked = false, Foreground = ModuleTheme.TextPrimary };
 
     // Processes elements
     private readonly TextBox _searchBox = new() { PlaceholderText = "Поиск процесса по имени или PID...", Width = 280 };
@@ -80,6 +77,7 @@ internal sealed class MemPulseRootView : UserControl
     private readonly Slider _cooldownSlider = new() { Minimum = AutoCleanupPolicy.MinCooldownMinutes, Maximum = AutoCleanupPolicy.MaxCooldownMinutes, Value = 15, Width = 220, IsSnapToTickEnabled = true, TickFrequency = 5 };
     private readonly TextBlock _cooldownValueLabel = new() { FontWeight = FontWeight.SemiBold, Foreground = ModuleTheme.AccentBrush, VerticalAlignment = VerticalAlignment.Center };
     private readonly ToggleSwitch _fullscreenToggle = new() { OnContent = "Вкл", OffContent = "Выкл" };
+    private readonly TextBox _autoTargetsBox = new() { PlaceholderText = "Например, chrome, Code", Height = 60, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
     private readonly TextBox _whitelistBox = new() { PlaceholderText = "chrome, Code, Telegram", Height = 72, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
 
     // Standalone-only settings controls
@@ -100,6 +98,9 @@ internal sealed class MemPulseRootView : UserControl
     private ModuleTab _activeTab = ModuleTab.Overview;
     private int _currentPage = 1;
     private bool _suppressSettingsEvents;
+    private IReadOnlyList<ProcessGroupUsage>? _renderedGroups;
+    private CleanupHistoryEntry? _renderedHistory;
+    private bool _historyRendered;
 
     public MemPulseRootView(MemPulseController controller)
     {
@@ -108,12 +109,13 @@ internal sealed class MemPulseRootView : UserControl
 
         _controller.StateChanged += OnControllerStateChanged;
         Unloaded += OnViewUnloaded;
+        Loaded += OnViewLoaded;
 
         _headerBadgeBorder.Child = _headerStatusBadge;
-        _quickCleanButton.Click += async (_, _) => await ExecuteCleanupAsync();
+        _quickCleanButton.Click += (_, _) => SwitchTab(ModuleTab.Processes);
 
         _sortCombo.Items.Add("По физической памяти (RAM)");
-        _sortCombo.Items.Add("По приватной памяти");
+        _sortCombo.Items.Add(OperatingSystem.IsLinux() ? "По VmData" : "По Private Bytes");
         _sortCombo.Items.Add("По имени (А–Я)");
         _sortCombo.Items.Add("По числу процессов");
         _sortCombo.SelectedIndex = 0;
@@ -251,6 +253,7 @@ internal sealed class MemPulseRootView : UserControl
     private void SwitchTab(ModuleTab tab)
     {
         _activeTab = tab;
+        _controller.SetProcessViewMode(tab == ModuleTab.Processes ? 2 : tab == ModuleTab.Overview ? 1 : 0);
         for (int i = 0; i < _tabButtons.Length; i++)
         {
             bool active = i == (int)tab;
@@ -294,7 +297,7 @@ internal sealed class MemPulseRootView : UserControl
         };
         AddMetricBox(metricsGrid, 0, "Занято", _metricUsed);
         AddMetricBox(metricsGrid, 1, "Доступно", _metricAvailable);
-        AddMetricBox(metricsGrid, 2, OperatingSystem.IsLinux() ? "Swap" : "Файл подкачки", _metricPageFile);
+        AddMetricBox(metricsGrid, 2, OperatingSystem.IsLinux() ? "Swap" : "Фиксация (Commit)", _metricPageFile);
         AddMetricBox(metricsGrid, 3, "Процессов", _metricProcessCount);
 
         var infoStack = new StackPanel
@@ -334,54 +337,18 @@ internal sealed class MemPulseRootView : UserControl
             }
         });
 
-        Control optionsCard;
-        if (OperatingSystem.IsWindows())
+        var clearHistoryBtn = ModuleTheme.CreateCompactButton("Очистить журнал");
+        clearHistoryBtn.Click += async (_, _) => await _controller.ClearHistoryAsync();
+        Control optionsCard = ModuleTheme.CreateCard(new StackPanel
         {
-            var clearHistoryBtn = ModuleTheme.CreateCompactButton("Очистить журнал");
-            clearHistoryBtn.Click += async (_, _) => await _controller.ClearHistoryAsync();
-
-            optionsCard = ModuleTheme.CreateCard(new StackPanel
+            Spacing = 10,
+            Children =
             {
-                Spacing = 10,
-                Children =
-                {
-                    ModuleTheme.CreateSectionTitle("Режим очистки"),
-                    ModuleTheme.CreateMutedLabel("Очистка запускается через отдельный защищённый helper по запросу.", 12),
-                    _optStandby,
-                    _optWorkingSets,
-                    _optModified,
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 8,
-                        Margin = new Thickness(0, 4, 0, 0),
-                        Children = { clearHistoryBtn }
-                    }
-                }
-            });
-        }
-        else
-        {
-            var clearHistoryBtn = ModuleTheme.CreateCompactButton("Очистить журнал");
-            clearHistoryBtn.Click += async (_, _) => await _controller.ClearHistoryAsync();
-
-            optionsCard = ModuleTheme.CreateCard(new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    ModuleTheme.CreateSectionTitle("Сброс кэша ядра Linux"),
-                    ModuleTheme.CreateMutedLabel("Синхронизирует ФС (sync) и очищает page/dentry/inode кэш (/proc/sys/vm/drop_caches) через pkexec.", 12.5),
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 8,
-                        Margin = new Thickness(0, 4, 0, 0),
-                        Children = { clearHistoryBtn }
-                    }
-                }
-            });
-        }
+                ModuleTheme.CreateSectionTitle("Точечная очистка"),
+                ModuleTheme.CreateMutedLabel("Выберите процесс на вкладке «Процессы». Сжатие может вызвать повторное чтение страниц.", 12),
+                clearHistoryBtn
+            }
+        });
 
         var middleGrid = new Grid
         {
@@ -501,9 +468,7 @@ internal sealed class MemPulseRootView : UserControl
             }
         });
 
-        string autoCleanNote = OperatingSystem.IsWindows()
-            ? "Срабатывает автоматически только когда приложение запущено с правами администратора; в обычном режиме без UAC используется ручная очистка."
-            : "На Linux запускает фоновый helper через pkexec, который автоматически сбрасывает кэш при превышении порога.";
+        string autoCleanNote = "Помощник запрашивает права один раз за сеанс. Обрабатываются только выбранные неактивные процессы при нехватке памяти.";
 
         var autoCleanCard = ModuleTheme.CreateCard(new StackPanel
         {
@@ -512,6 +477,9 @@ internal sealed class MemPulseRootView : UserControl
             {
                 ModuleTheme.CreateSectionTitle("Автоматическая очистка"),
                 ModuleTheme.CreateMutedLabel(autoCleanNote, 12),
+                ModuleTheme.CreateMutedLabel("Имена процессов для автоочистки через запятую или с новой строки.", 12),
+                _autoTargetsBox,
+                CreateSaveTargetsButton(),
                 CreateSettingRow(
                     "Включить автоочистку",
                     "Автоматический запуск очистки при высокой нагрузке ОЗУ.",
@@ -667,7 +635,7 @@ internal sealed class MemPulseRootView : UserControl
                 int sec = (int)Math.Round(_refreshSlider.Value);
                 _refreshValueLabel.Text = $"{sec} с";
                 if (!_suppressSettingsEvents)
-                    await UpdateSettingAsync(s => s.RefreshSeconds = sec, restartLinuxMonitor: false);
+                    await UpdateSettingAsync(s => s.RefreshSeconds = sec);
             }
         };
 
@@ -678,7 +646,7 @@ internal sealed class MemPulseRootView : UserControl
                 int threshold = (int)Math.Round(_thresholdSlider.Value);
                 _thresholdValueLabel.Text = $"{threshold}%";
                 if (!_suppressSettingsEvents)
-                    await UpdateSettingAsync(s => s.AutoCleanThreshold = threshold, restartLinuxMonitor: true);
+                    await UpdateSettingAsync(s => s.AutoCleanThreshold = threshold);
             }
         };
 
@@ -689,50 +657,50 @@ internal sealed class MemPulseRootView : UserControl
                 int minutes = (int)Math.Round(_cooldownSlider.Value);
                 _cooldownValueLabel.Text = $"{minutes} мин";
                 if (!_suppressSettingsEvents)
-                    await UpdateSettingAsync(s => s.AutoCleanCooldownMinutes = minutes, restartLinuxMonitor: true);
+                    await UpdateSettingAsync(s => s.AutoCleanCooldownMinutes = minutes);
             }
         };
 
         _autoCleanToggle.IsCheckedChanged += async (_, _) =>
         {
             if (!_suppressSettingsEvents)
-                await UpdateSettingAsync(s => s.AutoClean = _autoCleanToggle.IsChecked == true, restartLinuxMonitor: true);
+                await UpdateSettingAsync(s => s.AutoClean = _autoCleanToggle.IsChecked == true);
         };
 
         _fullscreenToggle.IsCheckedChanged += async (_, _) =>
         {
             if (!_suppressSettingsEvents)
-                await UpdateSettingAsync(s => s.SkipAutoCleanInFullscreen = _fullscreenToggle.IsChecked == true, restartLinuxMonitor: false);
+                await UpdateSettingAsync(s => s.SkipAutoCleanInFullscreen = _fullscreenToggle.IsChecked == true);
         };
 
         _startupToggle.IsCheckedChanged += async (_, _) =>
         {
             if (!_suppressSettingsEvents)
-                await UpdateSettingAsync(s => s.StartWithWindows = _startupToggle.IsChecked == true, restartLinuxMonitor: false);
+                await UpdateSettingAsync(s => s.StartWithWindows = _startupToggle.IsChecked == true);
         };
 
         _minimizeTrayToggle.IsCheckedChanged += async (_, _) =>
         {
             if (!_suppressSettingsEvents)
-                await UpdateSettingAsync(s => s.MinimizeToTray = _minimizeTrayToggle.IsChecked == true, restartLinuxMonitor: false);
+                await UpdateSettingAsync(s => s.MinimizeToTray = _minimizeTrayToggle.IsChecked == true);
         };
 
         _closeTrayToggle.IsCheckedChanged += async (_, _) =>
         {
             if (!_suppressSettingsEvents)
-                await UpdateSettingAsync(s => s.CloseToTray = _closeTrayToggle.IsChecked == true, restartLinuxMonitor: false);
+                await UpdateSettingAsync(s => s.CloseToTray = _closeTrayToggle.IsChecked == true);
         };
 
         _hotkeyToggle.IsCheckedChanged += async (_, _) =>
         {
             if (!_suppressSettingsEvents)
-                await UpdateSettingAsync(s => s.GlobalHotkeyEnabled = _hotkeyToggle.IsChecked == true, restartLinuxMonitor: false);
+                await UpdateSettingAsync(s => s.GlobalHotkeyEnabled = _hotkeyToggle.IsChecked == true);
         };
 
         _checkUpdatesToggle.IsCheckedChanged += async (_, _) =>
         {
             if (!_suppressSettingsEvents)
-                await UpdateSettingAsync(s => s.CheckForUpdates = _checkUpdatesToggle.IsChecked == true, restartLinuxMonitor: false);
+                await UpdateSettingAsync(s => s.CheckForUpdates = _checkUpdatesToggle.IsChecked == true);
         };
     }
 
@@ -751,6 +719,7 @@ internal sealed class MemPulseRootView : UserControl
             _cooldownValueLabel.Text = $"{s.AutoCleanCooldownMinutes} мин";
             _fullscreenToggle.IsChecked = s.SkipAutoCleanInFullscreen;
             _whitelistBox.Text = ProcessExclusion.FormatList(s.ExcludedProcesses);
+            _autoTargetsBox.Text = ProcessExclusion.FormatList(s.AutoCleanProcesses);
 
             _startupToggle.IsChecked = s.StartWithWindows;
             _minimizeTrayToggle.IsChecked = s.MinimizeToTray;
@@ -764,18 +733,18 @@ internal sealed class MemPulseRootView : UserControl
         }
     }
 
-    private async Task UpdateSettingAsync(Action<AppSettings> mutate, bool restartLinuxMonitor)
+    private async Task UpdateSettingAsync(Action<AppSettings> mutate)
     {
         var copy = _controller.Settings.Copy();
         mutate(copy);
-        await _controller.SaveSettingsAsync(copy, restartLinuxMonitor);
+        await _controller.SaveSettingsAsync(copy);
     }
 
     private async Task SaveWhitelistAsync()
     {
         var copy = _controller.Settings.Copy();
         copy.ExcludedProcesses = ProcessExclusion.ParseList(_whitelistBox.Text);
-        await _controller.SaveSettingsAsync(copy, restartLinuxMonitorIfNeeded: false);
+        await _controller.SaveSettingsAsync(copy);
         await _controller.Context.Dialogs.ShowInfoAsync(
             "Исключения сохранены",
             copy.ExcludedProcesses.Count > 0
@@ -783,24 +752,16 @@ internal sealed class MemPulseRootView : UserControl
                 : "Белый список процессов очищен.");
     }
 
-    private async Task ExecuteCleanupAsync()
+    private Button CreateSaveTargetsButton()
     {
-        var options = OperatingSystem.IsWindows()
-            ? new CleanupOptions(
-                Standby: _optStandby.IsChecked == true,
-                WorkingSets: _optWorkingSets.IsChecked == true,
-                ModifiedPages: _optModified.IsChecked == true)
-            : new CleanupOptions(Standby: true, WorkingSets: false, ModifiedPages: false);
-
-        if (OperatingSystem.IsWindows() && !options.Standby && !options.WorkingSets && !options.ModifiedPages)
+        var button = ModuleTheme.CreateSecondaryButton("Сохранить процессы");
+        button.Click += async (_, _) =>
         {
-            await _controller.Context.Dialogs.ShowInfoAsync(
-                "Ничего не выбрано",
-                "Отметьте хотя бы один тип памяти для очистки.");
-            return;
-        }
-
-        await _controller.RunCleanupAsync(options, automatic: false);
+            var copy = _controller.Settings.Copy();
+            copy.AutoCleanProcesses = AutoCleanupPolicy.NormalizeTargets(ProcessExclusion.ParseList(_autoTargetsBox.Text));
+            await _controller.SaveSettingsAsync(copy);
+        };
+        return button;
     }
 
     private void OnControllerStateChanged()
@@ -814,7 +775,7 @@ internal sealed class MemPulseRootView : UserControl
         var groups = _controller.LatestGroups;
 
         _quickCleanButton.IsEnabled = !_controller.IsCleaning;
-        _quickCleanButton.Content = _controller.IsCleaning ? "Очистка..." : "Очистить память";
+        _quickCleanButton.Content = "Выбрать процесс";
 
         if (mem.Total > 0)
         {
@@ -823,7 +784,7 @@ internal sealed class MemPulseRootView : UserControl
             _donutGauge.Update(mem.UsedPercent, $"{Format.Bytes(mem.Used)} из {Format.Bytes(mem.Total)}");
 
             _overviewRamHeadline.Text = $"Занято {Format.Bytes(mem.Used)} из {Format.Bytes(mem.Total)} ({mem.UsedPercent:F1}%)";
-            _overviewRamSubline.Text = $"Свободно {Format.Bytes(mem.Available)} · пик истории {(_controller.RamHistorySamples.Count > 0 ? _controller.RamHistorySamples.Max() : mem.UsedPercent):F0}%";
+            _overviewRamSubline.Text = $"Доступно {Format.Bytes(mem.Available)} · пик истории {(_controller.RamHistorySamples.Count > 0 ? _controller.RamHistorySamples.Max() : mem.UsedPercent):F0}%";
             _metricUsed.Text = Format.Bytes(mem.Used);
             _metricAvailable.Text = Format.Bytes(mem.Available);
             if (OperatingSystem.IsLinux())
@@ -851,11 +812,19 @@ internal sealed class MemPulseRootView : UserControl
         _statusBanner.Text = _controller.StatusBannerText;
 
         _historyChart.Update(_controller.RamHistorySamples, mem.UsedPercent);
-        RenderTopProcesses(groups);
-        RenderHistoryEntries(_controller.HistoryEntries);
-
-        if (_activeTab == ModuleTab.Processes)
-            RenderProcessesList();
+        if (!ReferenceEquals(_renderedGroups, groups))
+        {
+            _renderedGroups = groups;
+            RenderTopProcesses(groups);
+            if (_activeTab == ModuleTab.Processes) RenderProcessesList();
+        }
+        var history = _controller.HistoryEntries;
+        if (!_historyRendered || _renderedHistory != history.FirstOrDefault())
+        {
+            _historyRendered = true;
+            _renderedHistory = history.FirstOrDefault();
+            RenderHistoryEntries(history);
+        }
     }
 
     private void RenderTopProcesses(IReadOnlyList<ProcessGroupUsage> groups)
@@ -957,7 +926,7 @@ internal sealed class MemPulseRootView : UserControl
 
             var freed = new TextBlock
             {
-                Text = entry.FreedText,
+                Text = $"Δ ОЗУ {entry.FreedText}",
                 FontSize = 12.5,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = badgeBrush,
@@ -1064,7 +1033,7 @@ internal sealed class MemPulseRootView : UserControl
                     Foreground = ModuleTheme.AccentBrush,
                     HorizontalAlignment = HorizontalAlignment.Right
                 },
-                ModuleTheme.CreateMutedLabel($"приват.: {group.PrivateText}", 11)
+                ModuleTheme.CreateMutedLabel($"{(OperatingSystem.IsLinux() ? "VmData" : "Private Bytes")}: {group.PrivateText}", 11)
             }
         };
         row.Children.Add(memStack);
@@ -1111,7 +1080,7 @@ internal sealed class MemPulseRootView : UserControl
 
                     var memberMem = new TextBlock
                     {
-                        Text = $"{Format.Bytes(member.WorkingBytes)} · приват. {Format.Bytes(member.PrivateBytes)}",
+                        Text = $"{Format.Bytes(member.WorkingBytes)} · {(OperatingSystem.IsLinux() ? "VmData" : "Private Bytes")} {Format.Bytes(member.PrivateBytes)}",
                         FontSize = 12,
                         Foreground = ModuleTheme.TextSecondary,
                         VerticalAlignment = VerticalAlignment.Center
@@ -1243,16 +1212,18 @@ internal sealed class MemPulseRootView : UserControl
         Grid.SetColumn(box, col);
     }
 
+    private void OnViewLoaded(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => _controller.ActivateView();
+
     private void OnViewUnloaded(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
-        // Note: In PCPulse single-view navigation, switching modules detaches and reattaches the cached view.
-        // Do not unsubscribe controller state permanently on tab/module switches; icons remain lightweight.
+        _controller.DeactivateView();
     }
 
     internal void DetachForDispose()
     {
         _controller.StateChanged -= OnControllerStateChanged;
         Unloaded -= OnViewUnloaded;
+        Loaded -= OnViewLoaded;
         foreach (var bitmap in _iconCache.Values)
             bitmap?.Dispose();
         _iconCache.Clear();

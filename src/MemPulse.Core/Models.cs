@@ -80,11 +80,13 @@ public sealed class AppSettings
     public bool GlobalHotkeyEnabled { get; set; } = true;
     public bool SkipAutoCleanInFullscreen { get; set; } = true;
     public List<string> ExcludedProcesses { get; set; } = [];
+    public List<string> AutoCleanProcesses { get; set; } = [];
 
     public AppSettings Copy()
     {
         var copy = (AppSettings)MemberwiseClone();
         copy.ExcludedProcesses = ProcessExclusion.NormalizeList(ExcludedProcesses);
+        copy.AutoCleanProcesses = AutoCleanupPolicy.NormalizeTargets(AutoCleanProcesses);
         return copy;
     }
 
@@ -95,22 +97,9 @@ public sealed class AppSettings
         result.AutoCleanThreshold = Math.Clamp(result.AutoCleanThreshold, AutoCleanupPolicy.MinThreshold, AutoCleanupPolicy.MaxThreshold);
         result.AutoCleanCooldownMinutes = Math.Clamp(result.AutoCleanCooldownMinutes, AutoCleanupPolicy.MinCooldownMinutes, AutoCleanupPolicy.MaxCooldownMinutes);
         result.ExcludedProcesses = ProcessExclusion.NormalizeList(result.ExcludedProcesses);
+        result.AutoCleanProcesses = AutoCleanupPolicy.NormalizeTargets(result.AutoCleanProcesses);
         return result;
     }
 }
 
-public sealed record CleanupOptions(
-    bool Standby,
-    bool WorkingSets,
-    bool ModifiedPages,
-    IReadOnlyList<string>? ExcludedProcesses = null);
 public sealed record CleanupStep(string Name, bool Success, string Details);
-
-public sealed class CleanupReport
-{
-    public List<CleanupStep> Steps { get; } = [];
-    public bool AnySuccess => Steps.Any(step => step.Success);
-    public string Summary => Steps.Count == 0 ? "Операции не выбраны." :
-        string.Join(" · ", Steps.Select(step => (step.Success ? "✓ " : "✕ ") + step.Name +
-            (step.Success ? "" : " (" + step.Details + ")")));
-}

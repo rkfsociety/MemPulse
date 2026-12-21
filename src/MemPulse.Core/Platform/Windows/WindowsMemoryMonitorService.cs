@@ -26,17 +26,8 @@ public sealed class WindowsMemoryMonitorService : IMemoryMonitorService
             commitLimit = (ulong)info.CommitLimit * (ulong)info.PageSize;
         }
 
-        ulong swapTotal = status.TotalPageFile > status.TotalPhysical
-            ? status.TotalPageFile - status.TotalPhysical
-            : 0;
-        ulong physicalUsed = status.TotalPhysical >= status.AvailablePhysical
-            ? status.TotalPhysical - status.AvailablePhysical
-            : 0;
-        ulong swapUsed = swapTotal > 0 && committed > physicalUsed
-            ? Math.Min(swapTotal, committed - physicalUsed)
-            : 0;
-
-        return new MemoryUsage(status.TotalPhysical, status.AvailablePhysical, cache, committed, commitLimit, swapTotal, swapUsed);
+        // Commit is a system-wide commitment, and cannot be used to infer pagefile usage.
+        return new MemoryUsage(status.TotalPhysical, status.AvailablePhysical, cache, committed, commitLimit);
     }
 
     public IReadOnlyList<ProcessUsage> ReadProcesses()

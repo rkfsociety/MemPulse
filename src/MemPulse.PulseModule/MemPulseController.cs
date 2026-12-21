@@ -1,10 +1,8 @@
-using System.Text.Json;
 using Avalonia;
 using Avalonia.Threading;
 using MemPulse.Core;
 using MemPulse.Core.Helper;
 using MemPulse.Core.Platform;
-using MemPulse.Core.Platform.Linux;
 using PCPulse.Contracts;
 
 namespace MemPulse.PulseModule;
@@ -22,6 +20,7 @@ internal sealed class MemPulseController : IAsyncDisposable
     private readonly IMemoryMonitorService _monitor;
     private readonly IFullscreenDetector _fullscreenDetector;
     private readonly IProcessIconProvider _iconProvider;
+    private readonly Func<string, bool>? _trustedLinuxHelper;
     private readonly Queue<double> _ramSamples = new();
     private readonly CleanupHistoryLog _historyLog = new(12);
     private readonly SemaphoreSlim _cleanGate = new(1, 1);
@@ -32,24 +31,41 @@ internal sealed class MemPulseController : IAsyncDisposable
     private AppSettings _settings = new();
     private MemoryUsage _latestMemory = new(0, 0, 0, 0, 0);
     private IReadOnlyList<ProcessGroupUsage> _latestGroups = [];
-    private DateTime _lastAutoCleanUtc = DateTime.MinValue;
-    private long? _lastAutoCleanFreedBytes;
-    private string? _linuxAutoMarkerPath;
+    private sealed class AutoSession(string marker)
+    {
+        private readonly object _gate = new();
+        private bool _disposed;
+        public string Marker { get; } = marker;
+        public CancellationTokenSource Cancellation { get; } = new();
+        public SemaphoreSlim SendGate { get; } = new(1, 1);
+        public System.IO.Pipes.NamedPipeServerStream? Pipe { get; set; }
+        public void Cancel() { lock (_gate) { if (!_disposed) Cancellation.Cancel(); } }
+        public void Dispose() { lock (_gate) { _disposed = true; Cancellation.Dispose(); } }
+    }
+    private volatile AutoSession? _autoSession;
+    private DateTime _lastHeartbeatUtc = DateTime.MinValue;
+    private readonly SemaphoreSlim _historyGate = new(1, 1);
+    private readonly SemaphoreSlim _settingsGate = new(1, 1);
     private bool _isCleaning;
     private volatile bool _disposed;
-    private bool _viewCreated;
+    private volatile bool _viewCreated;
+    private volatile int _processViewMode = 1;
+    private DateTime _lastProcessSampleUtc = DateTime.MinValue;
+    private readonly object _samplesGate = new();
 
     public MemPulseController(
         IPulseHostContext context,
         IMemoryMonitorService? monitor = null,
         IFullscreenDetector? fullscreenDetector = null,
-        IProcessIconProvider? iconProvider = null)
+        IProcessIconProvider? iconProvider = null,
+        Func<string, bool>? trustedLinuxHelper = null)
     {
         _context = context;
         _standaloneBridge = context as IStandaloneHostBridge;
         _monitor = monitor ?? PlatformServices.CreateMemoryMonitor();
         _fullscreenDetector = fullscreenDetector ?? PlatformServices.CreateFullscreenDetector();
         _iconProvider = iconProvider ?? PlatformServices.CreateProcessIconProvider();
+        _trustedLinuxHelper = trustedLinuxHelper;
     }
 
     public IPulseHostContext Context => _context;
@@ -58,7 +74,7 @@ internal sealed class MemPulseController : IAsyncDisposable
     public MemoryUsage LatestMemory => _latestMemory;
     public IReadOnlyList<ProcessGroupUsage> LatestGroups => _latestGroups;
     public IReadOnlyList<CleanupHistoryEntry> HistoryEntries => _historyLog.Entries;
-    public IReadOnlyList<double> RamHistorySamples => _ramSamples.ToArray();
+    public IReadOnlyList<double> RamHistorySamples { get { lock (_samplesGate) return _ramSamples.ToArray(); } }
     public bool IsCleaning => _isCleaning;
     public string StatusBannerText { get; private set; } = "Мониторинг активен";
 
@@ -83,9 +99,10 @@ internal sealed class MemPulseController : IAsyncDisposable
                 _historyLog.Record(entry);
         }
 
-        await RefreshOnceAsync(cancellationToken).ConfigureAwait(false);
+        await PollAsync(cancellationToken).ConfigureAwait(false);
+        StartAutoMonitor();
 
-        if (_standaloneBridge is null && Application.Current is not null)
+        if (Application.Current is not null)
             Dispatcher.UIThread.Post(StartPollingIfUiAvailable);
 
         if (_standaloneBridge?.SupportsWindowsStartup == true)
@@ -96,8 +113,20 @@ internal sealed class MemPulseController : IAsyncDisposable
 
     public void ActivateView()
     {
+        if (_viewCreated) return;
         _viewCreated = true;
         StartPollingIfUiAvailable();
+        _ = RefreshOnceAsync(_disposeCts.Token);
+    }
+
+    public void DeactivateView() => _viewCreated = false;
+
+    // 0 hides process data, 1 shows the overview, 2 shows process details.
+    public void SetProcessViewMode(int mode)
+    {
+        _processViewMode = Math.Clamp(mode, 0, 2);
+        _lastProcessSampleUtc = DateTime.MinValue;
+        if (_viewCreated && mode != 0) _ = PollAsync(_disposeCts.Token);
     }
 
     private void StartPollingIfUiAvailable()
@@ -127,7 +156,7 @@ internal sealed class MemPulseController : IAsyncDisposable
             : "ОЗУ: нет данных";
 
         string availablePart = mem.Total > 0
-            ? $"Свободно {Format.Bytes(mem.Available)}"
+            ? $"Доступно {Format.Bytes(mem.Available)}"
             : "Ожидание первого замера";
 
         string details = _historyLog.Latest is { } latest
@@ -145,12 +174,12 @@ internal sealed class MemPulseController : IAsyncDisposable
     }
 
     public Task RefreshOnceAsync(CancellationToken cancellationToken = default) =>
-        RefreshAsync(summaryOnly: false, cancellationToken);
+        RefreshAsync(summaryOnly: false, cancellationToken, forceProcesses: true);
 
     internal Task PollAsync(CancellationToken cancellationToken = default) =>
-        RefreshAsync(summaryOnly: !_viewCreated && _standaloneBridge is null, cancellationToken);
+        RefreshAsync(summaryOnly: !_viewCreated, cancellationToken);
 
-    private async Task RefreshAsync(bool summaryOnly, CancellationToken cancellationToken)
+    private async Task RefreshAsync(bool summaryOnly, CancellationToken cancellationToken, bool forceProcesses = false)
     {
         if (_disposed)
             return;
@@ -163,35 +192,52 @@ internal sealed class MemPulseController : IAsyncDisposable
             if (summaryOnly)
             {
                 var memory = await Task.Run(_monitor.ReadMemory, cancellationToken).ConfigureAwait(false);
-                if (!_disposed && _latestMemory != memory)
+                if (!_disposed)
                 {
+                    bool changed = SummaryChanged(_latestMemory, memory);
                     _latestMemory = memory;
-                    _context.RequestSummaryRefresh();
+                    UpdateAutoHeartbeat(memory);
+                    if (changed)
+                    {
+                        _standaloneBridge?.OnSnapshotUpdated(memory, _settings, _isCleaning);
+                        _context.RequestSummaryRefresh();
+                    }
                 }
                 return;
             }
 
+            int mode = _processViewMode;
+            bool readProcesses = mode != 0 && (forceProcesses || _lastProcessSampleUtc == DateTime.MinValue ||
+                DateTime.UtcNow - _lastProcessSampleUtc >= TimeSpan.FromSeconds(mode == 2 ? _settings.RefreshSeconds : 10));
             var (usage, groups) = await Task.Run(() =>
             {
                 var mem = _monitor.ReadMemory();
+                if (!readProcesses) return (mem, _latestGroups);
                 var procs = _monitor.ReadProcesses();
                 var decorated = _iconProvider.Decorate(procs);
                 var grouped = ProcessGrouping.Build(decorated);
                 return (mem, grouped);
             }, cancellationToken).ConfigureAwait(false);
 
+            bool summaryChanged = SummaryChanged(_latestMemory, usage);
             _latestMemory = usage;
             _latestGroups = groups;
+            if (readProcesses) _lastProcessSampleUtc = DateTime.UtcNow;
 
-            if (_ramSamples.Count >= HistoryCapacity)
-                _ramSamples.Dequeue();
-            _ramSamples.Enqueue(usage.UsedPercent);
+            lock (_samplesGate)
+            {
+                if (_ramSamples.Count >= HistoryCapacity) _ramSamples.Dequeue();
+                _ramSamples.Enqueue(usage.UsedPercent);
+            }
 
-            _standaloneBridge?.OnSnapshotUpdated(usage, _settings, _isCleaning);
-            _context.RequestSummaryRefresh();
+            if (summaryChanged)
+            {
+                _standaloneBridge?.OnSnapshotUpdated(usage, _settings, _isCleaning);
+                _context.RequestSummaryRefresh();
+            }
             NotifyStateChanged();
 
-            await EvaluateAutoCleanupAsync(usage, cancellationToken).ConfigureAwait(false);
+            UpdateAutoHeartbeat(usage);
         }
         catch (OperationCanceledException)
         {
@@ -206,37 +252,61 @@ internal sealed class MemPulseController : IAsyncDisposable
         }
     }
 
-    public async Task SaveSettingsAsync(AppSettings updated, bool restartLinuxMonitorIfNeeded = true, CancellationToken cancellationToken = default)
+    private static bool SummaryChanged(MemoryUsage previous, MemoryUsage current)
     {
-        var normalized = AppSettings.Normalize(updated.Copy());
-        bool wasAutoClean = _settings.AutoClean;
-        int prevThreshold = _settings.AutoCleanThreshold;
-        int prevCooldown = _settings.AutoCleanCooldownMinutes;
+        static int Severity(double percent) => percent >= 88 ? 2 : percent >= 72 ? 1 : 0;
+        if (previous == current) return false;
+        return (previous.Total == 0) != (current.Total == 0) ||
+            Severity(previous.UsedPercent) != Severity(current.UsedPercent) ||
+            previous.UsedPercent.ToString("F0") != current.UsedPercent.ToString("F0") ||
+            Format.Bytes(previous.Used) != Format.Bytes(current.Used) ||
+            Format.Bytes(previous.Available) != Format.Bytes(current.Available) ||
+            Format.Bytes(previous.Total) != Format.Bytes(current.Total);
+    }
 
-        _settings = normalized;
-        await _context.Settings.SaveAsync("settings", normalized, cancellationToken).ConfigureAwait(false);
-
-        if (_timer is not null)
-            _timer.Interval = TimeSpan.FromSeconds(normalized.RefreshSeconds);
-
-        if (_standaloneBridge is not null)
+    public async Task SaveSettingsAsync(AppSettings updated, CancellationToken cancellationToken = default)
+    {
+        await _settingsGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            if (_standaloneBridge.SupportsWindowsStartup)
-                _standaloneBridge.ApplyStartupSetting(normalized.StartWithWindows);
-            _standaloneBridge.OnSettingsChanged(normalized);
-        }
+            var normalized = AppSettings.Normalize(updated.Copy());
+            var previous = _settings;
+            await _context.Settings.SaveAsync("settings", normalized, cancellationToken).ConfigureAwait(false);
+            _settings = normalized;
 
-        if (OperatingSystem.IsLinux() && restartLinuxMonitorIfNeeded)
-        {
-            bool changedAutoParams = wasAutoClean != normalized.AutoClean
-                || prevThreshold != normalized.AutoCleanThreshold
-                || prevCooldown != normalized.AutoCleanCooldownMinutes;
-            if (changedAutoParams)
-                await SyncLinuxAutoCleanMonitorAsync(normalized.AutoClean, interactiveConfirmation: true, cancellationToken).ConfigureAwait(false);
-        }
+            if (_timer is { } timer)
+                Dispatcher.UIThread.Post(() => timer.Interval = TimeSpan.FromSeconds(normalized.RefreshSeconds));
 
-        _context.RequestSummaryRefresh();
-        NotifyStateChanged();
+            if (_standaloneBridge is not null)
+            {
+                if (_standaloneBridge.SupportsWindowsStartup)
+                    _standaloneBridge.ApplyStartupSetting(normalized.StartWithWindows);
+                _standaloneBridge.OnSettingsChanged(normalized);
+            }
+
+            if (previous.AutoClean != normalized.AutoClean)
+            {
+                StopAutoMonitor();
+                StartAutoMonitor();
+            }
+            else if (normalized.AutoClean && (previous.AutoCleanThreshold != normalized.AutoCleanThreshold ||
+                previous.AutoCleanCooldownMinutes != normalized.AutoCleanCooldownMinutes ||
+                previous.SkipAutoCleanInFullscreen != normalized.SkipAutoCleanInFullscreen ||
+                !previous.AutoCleanProcesses.SequenceEqual(normalized.AutoCleanProcesses, StringComparer.OrdinalIgnoreCase) ||
+                !previous.ExcludedProcesses.SequenceEqual(normalized.ExcludedProcesses, StringComparer.OrdinalIgnoreCase)))
+            {
+                var targets = GetAutoTargets();
+                if (targets.Length == 0) StopAutoMonitor();
+                else if (_autoSession is null) StartAutoMonitor();
+                else await PublishAutoConfigurationAsync(_autoSession, cancellationToken).ConfigureAwait(false);
+                _lastHeartbeatUtc = DateTime.MinValue;
+                UpdateAutoHeartbeat(_latestMemory);
+            }
+
+            _context.RequestSummaryRefresh();
+            NotifyStateChanged();
+        }
+        finally { _settingsGate.Release(); }
     }
 
     public async Task ToggleProcessExclusionAsync(string processName, CancellationToken cancellationToken = default)
@@ -260,123 +330,12 @@ internal sealed class MemPulseController : IAsyncDisposable
         }
 
         copy.ExcludedProcesses = ProcessExclusion.NormalizeList(copy.ExcludedProcesses);
-        await SaveSettingsAsync(copy, restartLinuxMonitorIfNeeded: false, cancellationToken).ConfigureAwait(false);
+        await SaveSettingsAsync(copy, cancellationToken).ConfigureAwait(false);
 
         StatusBannerText = existed
             ? $"Процесс «{normalized}» удалён из белого списка."
             : $"Процесс «{normalized}» добавлен в белый список очистки.";
         NotifyStateChanged();
-    }
-
-    public async Task<CleanupReport> RunCleanupAsync(CleanupOptions options, bool automatic = false, CancellationToken cancellationToken = default)
-    {
-        if (_disposed)
-            return new CleanupReport();
-
-        if (!await _cleanGate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
-        {
-            if (!automatic)
-                await _context.Dialogs.ShowInfoAsync("Очистка уже выполняется", "Дождитесь завершения текущей операции очистки памяти.", cancellationToken).ConfigureAwait(false);
-            return new CleanupReport();
-        }
-
-        _isCleaning = true;
-        _standaloneBridge?.OnSnapshotUpdated(_latestMemory, _settings, true);
-        StatusBannerText = automatic ? "Выполняется автоочистка памяти..." : "Выполняется очистка памяти...";
-        NotifyStateChanged();
-
-        string? excludePath = null;
-        string? reportPath = null;
-        try
-        {
-            ulong beforeUsed = _monitor.ReadMemory().Used;
-            string tempDir = GetTempDirectory();
-            Directory.CreateDirectory(tempDir);
-
-            string id = Guid.NewGuid().ToString("N");
-            reportPath = Path.Combine(tempDir, $"report-{id}.json");
-
-            IReadOnlyList<string> args;
-            if (OperatingSystem.IsWindows())
-            {
-                if (options.WorkingSets && _settings.ExcludedProcesses.Count > 0)
-                {
-                    excludePath = Path.Combine(tempDir, $"mempulse-exclude-{id}.json");
-                    var normalizedExclusions = ProcessExclusion.NormalizeList(_settings.ExcludedProcesses);
-                    string json = JsonSerializer.Serialize(normalizedExclusions, HelperJsonContext.Default.ListString);
-                    await File.WriteAllTextAsync(excludePath, json, cancellationToken).ConfigureAwait(false);
-                }
-                args = HelperCommandBuilder.BuildWindowsCleanArgs(options, _context.ModuleDataDirectory, reportPath, excludePath);
-            }
-            else if (OperatingSystem.IsLinux())
-            {
-                args = HelperCommandBuilder.BuildLinuxCleanArgs(_context.ModuleDataDirectory, reportPath);
-            }
-            else
-            {
-                throw new PlatformNotSupportedException("Очистка памяти поддерживается только на Windows и Linux.");
-            }
-
-            int exitCode = await _context.Elevation.RunElevatedHelperAsync(args, cancellationToken).ConfigureAwait(false);
-            var helperReport = await HelperReportIo.TryReadReportAsync(reportPath, cancellationToken).ConfigureAwait(false);
-
-            ulong afterUsed = _monitor.ReadMemory().Used;
-            var steps = helperReport?.Steps ?? [];
-            bool success = exitCode == 0 && (helperReport?.Success ?? true);
-            string details = helperReport?.Message ?? (success ? "Очистка выполнена" : $"Код возврата helper: {exitCode}");
-
-            var entry = new CleanupHistoryEntry(
-                DateTimeOffset.UtcNow,
-                automatic ? "Автоочистка" : "Ручная очистка",
-                beforeUsed,
-                afterUsed,
-                success,
-                details);
-            await RecordHistoryAsync(entry, cancellationToken).ConfigureAwait(false);
-
-            if (automatic)
-                _lastAutoCleanFreedBytes = entry.FreedBytes;
-
-            if (success)
-            {
-                StatusBannerText = $"Очистка завершена ({entry.FreedText})";
-                _context.Logger.Info($"Очистка памяти завершена: {details}, {entry.FreedText}");
-            }
-            else
-            {
-                StatusBannerText = details;
-                _context.Logger.Warn($"Очистка завершилась с кодом {exitCode}: {details}");
-                if (!automatic)
-                    await _context.Dialogs.ShowErrorAsync("Очистка не выполнена", details, cancellationToken).ConfigureAwait(false);
-            }
-
-            await RefreshOnceAsync(cancellationToken).ConfigureAwait(false);
-            var cleanupReport = new CleanupReport();
-            cleanupReport.Steps.AddRange(steps);
-            return cleanupReport;
-        }
-        catch (OperationCanceledException)
-        {
-            StatusBannerText = "Очистка отменена";
-            return new CleanupReport();
-        }
-        catch (Exception ex)
-        {
-            StatusBannerText = $"Ошибка очистки: {ex.Message}";
-            _context.Logger.Error("Ошибка запуска helper-утилиты очистки памяти.", ex);
-            if (!automatic)
-                await _context.Dialogs.ShowErrorAsync("Ошибка очистки памяти", ex.Message, cancellationToken).ConfigureAwait(false);
-            return new CleanupReport();
-        }
-        finally
-        {
-            CleanupTempFile(excludePath);
-            CleanupTempFile(reportPath);
-            _isCleaning = false;
-            _standaloneBridge?.OnSnapshotUpdated(_latestMemory, _settings, false);
-            _cleanGate.Release();
-            NotifyStateChanged();
-        }
     }
 
     public async Task TrimProcessAsync(ProcessUsage process, CancellationToken cancellationToken = default)
@@ -394,39 +353,33 @@ internal sealed class MemPulseController : IAsyncDisposable
         StatusBannerText = $"Сжатие памяти PID {process.Pid} ({process.Name})...";
         NotifyStateChanged();
 
-        string? reportPath = null;
         try
         {
             ulong beforeUsed = _monitor.ReadMemory().Used;
-            string tempDir = GetTempDirectory();
-            Directory.CreateDirectory(tempDir);
-            string id = Guid.NewGuid().ToString("N");
-            reportPath = Path.Combine(tempDir, $"trim-{id}.json");
+            if (!HasTrustedLinuxHelper()) throw new UnauthorizedAccessException(TrustedHelperMessage);
+            ulong identity = ProcessIdentity.Read(process.Pid);
+            if (identity == 0) throw new InvalidOperationException("Процесс уже завершился.");
+            string pipeName = HelperReportChannel.CreateName();
+            var args = HelperCommandBuilder.BuildTrimArgs(process.Pid, identity, pipeName);
+            using var server = HelperReportChannel.CreateServer(pipeName);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var read = ReadSingleReportAsync(server, linked.Token);
+            int exitCode;
+            HelperReport? report;
+            try
+            {
+                exitCode = await _context.Elevation.RunElevatedHelperAsync(args, cancellationToken).ConfigureAwait(false);
+                if (exitCode == 0 || server.IsConnected)
+                    report = await read.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+                else
+                    report = null;
+            }
+            finally { linked.Cancel(); }
 
-            IReadOnlyList<string> args;
-            if (OperatingSystem.IsWindows())
-            {
-                args = HelperCommandBuilder.BuildWindowsTrimArgs(process.Pid, _context.ModuleDataDirectory, reportPath);
-            }
-            else if (OperatingSystem.IsLinux())
-            {
-                if (!LinuxProcfs.TryReadStartTicks(process.Pid, out ulong startTicks))
-                {
-                    await _context.Dialogs.ShowErrorAsync("Процесс не найден", $"Процесс «{process.Name}» (PID {process.Pid}) уже завершился.", cancellationToken).ConfigureAwait(false);
-                    return;
-                }
-                args = HelperCommandBuilder.BuildLinuxTrimArgs(process.Pid, startTicks, _context.ModuleDataDirectory, reportPath);
-            }
-            else
-            {
-                throw new PlatformNotSupportedException("Операция поддерживается только на Windows и Linux.");
-            }
-
-            int exitCode = await _context.Elevation.RunElevatedHelperAsync(args, cancellationToken).ConfigureAwait(false);
-            var report = await HelperReportIo.TryReadReportAsync(reportPath, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
             ulong afterUsed = _monitor.ReadMemory().Used;
 
-            bool success = exitCode == 0 && (report?.Success ?? true);
+            bool success = exitCode == 0 && report?.Success == true;
             string msg = report?.Message ?? (success ? $"Память PID {process.Pid} оптимизирована" : $"Код возврата helper: {exitCode}");
 
             var entry = new CleanupHistoryEntry(
@@ -452,7 +405,6 @@ internal sealed class MemPulseController : IAsyncDisposable
         }
         finally
         {
-            CleanupTempFile(reportPath);
             _isCleaning = false;
             _cleanGate.Release();
             NotifyStateChanged();
@@ -472,148 +424,209 @@ internal sealed class MemPulseController : IAsyncDisposable
         if (!confirm)
             return;
 
-        await SaveSettingsAsync(new AppSettings(), restartLinuxMonitorIfNeeded: true, cancellationToken).ConfigureAwait(false);
+        await SaveSettingsAsync(new AppSettings(), cancellationToken).ConfigureAwait(false);
         StatusBannerText = "Настройки сброшены к значениям по умолчанию.";
         NotifyStateChanged();
     }
 
     public async Task ClearHistoryAsync(CancellationToken cancellationToken = default)
     {
-        var fresh = new CleanupHistoryLog(12);
-        // Clear via reloading empty state
-        await _context.Settings.SaveAsync("history", new CleanupHistoryState(), cancellationToken).ConfigureAwait(false);
-        // Re-create internal log is readonly; reflect on new instance by calling ResetHistoryState:
-        ClearInMemoryHistory();
+        await _historyGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _context.Settings.SaveAsync("history", new CleanupHistoryState(), cancellationToken).ConfigureAwait(false);
+            _historyLog.Clear();
+        }
+        finally { _historyGate.Release(); }
         StatusBannerText = "История очисток очищена.";
         _context.RequestSummaryRefresh();
         NotifyStateChanged();
     }
 
-    private void ClearInMemoryHistory()
-    {
-        typeof(CleanupHistoryLog)
-            .GetField("_entries", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?
-            .SetValue(_historyLog, new List<CleanupHistoryEntry>());
-    }
-
     private async Task RecordHistoryAsync(CleanupHistoryEntry entry, CancellationToken cancellationToken)
     {
-        _historyLog.Record(entry);
-        var state = new CleanupHistoryState { Entries = [.. _historyLog.Entries] };
+        await _historyGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            _historyLog.Record(entry);
+            var state = new CleanupHistoryState { Entries = [.. _historyLog.Entries] };
             await _context.Settings.SaveAsync("history", state, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _context.Logger.Warn($"Не удалось сохранить историю очисток: {ex.Message}");
         }
+        finally { _historyGate.Release(); }
     }
 
-    private async Task EvaluateAutoCleanupAsync(MemoryUsage usage, CancellationToken cancellationToken)
+    private static async Task<HelperReport?> ReadSingleReportAsync(
+        System.IO.Pipes.NamedPipeServerStream server, CancellationToken token)
     {
-        if (!_settings.AutoClean || OperatingSystem.IsLinux())
-            return;
-
-        // Without elevation on Windows, silent background RunElevatedHelperAsync would pop UAC repeatedly.
-        if (OperatingSystem.IsWindows() && !_context.Elevation.IsElevated)
-            return;
-
-        bool fullscreen = _settings.SkipAutoCleanInFullscreen && _fullscreenDetector.IsForegroundFullscreen();
-        DateTime utcNow = DateTime.UtcNow;
-
-        bool shouldRun = AutoCleanupPolicy.ShouldCleanSmart(
-            usage.UsedPercent,
-            _settings.AutoCleanThreshold,
-            _settings.AutoCleanCooldownMinutes,
-            utcNow,
-            _lastAutoCleanUtc,
-            fullscreen,
-            _settings.SkipAutoCleanInFullscreen,
-            _lastAutoCleanFreedBytes);
-
-        if (!shouldRun)
-            return;
-
-        _lastAutoCleanUtc = utcNow;
-        await RunCleanupAsync(new CleanupOptions(Standby: true, WorkingSets: false, ModifiedPages: false), automatic: true, cancellationToken)
-            .ConfigureAwait(false);
+        await server.WaitForConnectionAsync(token).ConfigureAwait(false);
+        return await HelperReportChannel.ReadAsync(server, token).ConfigureAwait(false);
     }
 
-    private async Task SyncLinuxAutoCleanMonitorAsync(bool enable, bool interactiveConfirmation, CancellationToken cancellationToken)
+    private string[] GetAutoTargets() => _settings.AutoCleanProcesses
+        .Where(name => !ProcessExclusion.IsExcluded(name, _settings.ExcludedProcesses)).ToArray();
+
+    private const string TrustedHelperMessage =
+        "Для повышения прав Linux установите помощник в защищённый каталог, принадлежащий root. См. README.";
+
+    private bool HasTrustedLinuxHelper() => !OperatingSystem.IsLinux() ||
+        (_trustedLinuxHelper?.Invoke(_context.ModuleInstallDirectory) ?? LinuxTrustedHelper.IsTrusted(_context.ModuleInstallDirectory));
+
+    private void StartAutoMonitor()
     {
-        if (!OperatingSystem.IsLinux())
-            return;
-
-        StopLinuxAutoCleanMonitor();
-        if (!enable)
-            return;
-
-        if (interactiveConfirmation && !_context.Elevation.IsElevated)
+        if (_disposed || !_settings.AutoClean || _autoSession is not null ||
+            !(OperatingSystem.IsWindows() || OperatingSystem.IsLinux())) return;
+        var targets = GetAutoTargets();
+        if (targets.Length == 0)
         {
-            bool confirmed = await _context.Dialogs.ConfirmAsync(
-                "Фоновая автоочистка на Linux",
-                "Для автоматического сброса системного кэша в фоне будет запущен привилегированный helper через pkexec. Он остановится автоматически при отключении опции или закрытии приложения.",
-                "Включить",
-                "Отмена",
-                isDestructive: false,
-                cancellationToken).ConfigureAwait(false);
+            StatusBannerText = "Для автоочистки выберите процессы в настройках.";
+            return;
+        }
+        if (!HasTrustedLinuxHelper())
+        {
+            StatusBannerText = TrustedHelperMessage;
+            _context.Logger.Warn(TrustedHelperMessage);
+            return;
+        }
+        ulong identity = ProcessIdentity.Read(Environment.ProcessId);
+        if (identity == 0) return;
+        string dir = GetTempDirectory();
+        string id = Guid.NewGuid().ToString("N");
+        string marker = Path.Combine(dir, $"mempulse-auto-{id}.marker");
+        try
+        {
+            Directory.CreateDirectory(dir);
+            // Start paused until the first foreground check has completed.
+            File.WriteAllText(marker + ".pause", "");
+            File.WriteAllText(marker, "1");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            CleanupTempFile(marker);
+            CleanupTempFile(marker + ".pause");
+            StatusBannerText = "Не удалось создать состояние автоочистки.";
+            _context.Logger.Error(StatusBannerText, ex);
+            return;
+        }
+        var session = new AutoSession(marker);
+        _autoSession = session;
+        _lastHeartbeatUtc = DateTime.MinValue;
+        UpdateAutoHeartbeat(_latestMemory);
+        _ = Task.Run(() => RunAutoMonitorAsync(session, identity, targets));
+    }
 
-            if (!confirmed)
+    private async Task RunAutoMonitorAsync(AutoSession session, ulong identity, string[] targets)
+    {
+        var token = session.Cancellation.Token;
+        try
+        {
+            string name = HelperReportChannel.CreateName();
+            using var server = HelperReportChannel.CreateServer(name);
+            var args = HelperCommandBuilder.BuildAutoCleanArgs(_settings.AutoCleanThreshold,
+                _settings.AutoCleanCooldownMinutes, Environment.ProcessId, identity,
+                _context.ModuleDataDirectory, session.Marker, targets, name);
+            var connection = server.WaitForConnectionAsync(token);
+            var process = _context.Elevation.RunElevatedHelperAsync(args, token);
+            if (await Task.WhenAny(connection, process).ConfigureAwait(false) == process && !connection.IsCompleted)
             {
-                _settings.AutoClean = false;
-                await _context.Settings.SaveAsync("settings", _settings, cancellationToken).ConfigureAwait(false);
-                NotifyStateChanged();
+                int code = await process.ConfigureAwait(false);
+                _context.Logger.Warn($"Помощник автоочистки не запущен, код {code}.");
                 return;
             }
+            await connection.ConfigureAwait(false);
+            session.Pipe = server;
+            await PublishAutoConfigurationAsync(session, token).ConfigureAwait(false);
+            while (await HelperReportChannel.ReadAsync(server, token).ConfigureAwait(false) is { } report)
+            {
+                if (report.Message == "READY")
+                {
+                    _context.Logger.Info("Помощник автоочистки готов.");
+                    continue;
+                }
+                if (report.UsedBeforeBytes is { } before && report.UsedAfterBytes is { } after)
+                {
+                    await RecordHistoryAsync(new CleanupHistoryEntry(report.TimestampUtc, "Автоочистка",
+                        before, after, report.Success, report.Message), token).ConfigureAwait(false);
+                    if (ReferenceEquals(_autoSession, session))
+                    {
+                        StatusBannerText = report.Success ? "Автоочистка завершена." : report.Message;
+                        NotifyStateChanged();
+                        _context.RequestSummaryRefresh();
+                    }
+                }
+                else if (!report.Success) _context.Logger.Warn(report.Message);
+            }
+            int exit = await process.ConfigureAwait(false);
+            if (exit != 0 && ReferenceEquals(_autoSession, session))
+                _context.Logger.Warn($"Помощник автоочистки завершился с кодом {exit}.");
         }
-
-        int selfPid = Environment.ProcessId;
-        if (!LinuxProcfs.TryReadStartTicks(selfPid, out ulong startTicks))
-            return;
-
-        string tempDir = GetTempDirectory();
-        Directory.CreateDirectory(tempDir);
-        string id = Guid.NewGuid().ToString("N");
-        string markerPath = Path.Combine(tempDir, $"mempulse-auto-{id}.marker");
-        string reportPath = Path.Combine(tempDir, $"autoclean-{id}.json");
-        await File.WriteAllTextAsync(markerPath, "1", cancellationToken).ConfigureAwait(false);
-        _linuxAutoMarkerPath = markerPath;
-
-        var args = HelperCommandBuilder.BuildLinuxAutoCleanArgs(
-            _settings.AutoCleanThreshold,
-            _settings.AutoCleanCooldownMinutes,
-            selfPid,
-            startTicks,
-            _context.ModuleDataDirectory,
-            markerPath,
-            reportPath);
-
-        _ = Task.Run(async () =>
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { _context.Logger.Error("Ошибка помощника автоочистки.", ex); }
+        finally
         {
-            try
+            if (ReferenceEquals(_autoSession, session))
             {
-                int exitCode = await _context.Elevation.RunElevatedHelperAsync(args, _disposeCts.Token).ConfigureAwait(false);
-                if (exitCode != 0 && _settings.AutoClean && !_disposed)
-                    _context.Logger.Warn($"Фоновый helper автоочистки завершился с кодом {exitCode}.");
+                _autoSession = null;
+                StatusBannerText = "Автоочистка остановлена. Проверьте права и настройки.";
+                NotifyStateChanged();
             }
-            catch (OperationCanceledException)
-            {
-            }
-            catch (Exception ex)
-            {
-                _context.Logger.Error("Ошибка фонового helper автоочистки на Linux.", ex);
-            }
-        }, _disposeCts.Token);
+            CleanupTempFile(session.Marker);
+            CleanupTempFile(session.Marker + ".pause");
+            session.Pipe = null;
+            session.Dispose();
+        }
     }
 
-    private void StopLinuxAutoCleanMonitor()
+    private async Task PublishAutoConfigurationAsync(AutoSession session, CancellationToken token)
     {
-        if (!string.IsNullOrEmpty(_linuxAutoMarkerPath))
+        await session.SendGate.WaitAsync(token).ConfigureAwait(false);
+        try
         {
-            CleanupTempFile(_linuxAutoMarkerPath);
-            _linuxAutoMarkerPath = null;
+            var pipe = session.Pipe;
+            if (pipe is null || !ReferenceEquals(_autoSession, session)) return;
+            var config = new AutoCleanupConfiguration(_settings.AutoCleanThreshold,
+                _settings.AutoCleanCooldownMinutes, GetAutoTargets());
+            if (config.IsValid) await HelperReportChannel.SendConfigurationAsync(pipe, config, token).ConfigureAwait(false);
         }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            _context.Logger.Warn($"Не удалось обновить настройки помощника: {ex.Message}");
+            if (ReferenceEquals(_autoSession, session)) StopAutoMonitor();
+        }
+        finally { session.SendGate.Release(); }
+    }
+
+    private void UpdateAutoHeartbeat(MemoryUsage memory)
+    {
+        var session = _autoSession;
+        if (session is null || DateTime.UtcNow - _lastHeartbeatUtc < TimeSpan.FromSeconds(5)) return;
+        _lastHeartbeatUtc = DateTime.UtcNow;
+        try
+        {
+            bool paused = memory.UsedPercent < _settings.AutoCleanThreshold ||
+                (_settings.SkipAutoCleanInFullscreen && _fullscreenDetector.IsForegroundFullscreen());
+            string pause = session.Marker + ".pause";
+            if (paused && !File.Exists(pause)) File.WriteAllText(pause, "");
+            if (!paused && File.Exists(pause)) File.Delete(pause);
+            if (File.Exists(session.Marker)) File.SetLastWriteTimeUtc(session.Marker, DateTime.UtcNow);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A stale heartbeat prevents the helper from performing cleanup.
+            _context.Logger.Warn($"Не удалось обновить состояние автоочистки: {ex.Message}");
+        }
+    }
+
+    private void StopAutoMonitor()
+    {
+        var session = _autoSession;
+        if (session is null) return;
+        _autoSession = null;
+        CleanupTempFile(session.Marker);
+        session.Cancel();
     }
 
     private string GetTempDirectory() => Path.Combine(_context.ModuleDataDirectory, "tmp");
@@ -658,10 +671,10 @@ internal sealed class MemPulseController : IAsyncDisposable
             _timer = null;
         }
 
-        StopLinuxAutoCleanMonitor();
+        StopAutoMonitor();
         _disposeCts.Cancel();
         _disposeCts.Dispose();
-        _cleanGate.Dispose();
+        // In-flight operations may still release their gates.
         // An in-flight sample may still release the gate after cancellation.
         return ValueTask.CompletedTask;
     }

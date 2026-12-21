@@ -24,9 +24,6 @@ internal static class LinuxCleanupExecutor
     [DllImport("libc", EntryPoint = "geteuid")]
     private static extern uint GetEffectiveUserId();
 
-    [DllImport("libc", EntryPoint = "sync")]
-    private static extern void Sync();
-
     [DllImport("libc", EntryPoint = "syscall", SetLastError = true)]
     private static extern long PidfdOpen(long number, long pid, long flags);
 
@@ -37,33 +34,19 @@ internal static class LinuxCleanupExecutor
     [DllImport("libc", EntryPoint = "close")]
     private static extern int CloseFd(int fd);
 
-    private static bool IsRoot => OperatingSystem.IsLinux() && GetEffectiveUserId() == 0;
-
-    public static HelperReport CleanCache()
-    {
-        if (!IsRoot)
-            return Fail("Файловый кэш", "Для очистки системного кэша требуются права root.");
-
-        try
-        {
-            Sync();
-            File.WriteAllText("/proc/sys/vm/drop_caches", "3\n");
-            const string msg = "Запрошен сброс файлового кэша Linux.";
-            return new HelperReport(true, msg, [new CleanupStep("Файловый кэш", true, msg)], DateTimeOffset.UtcNow);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return Fail("Файловый кэш", "Не удалось очистить кэш: " + ex.Message);
-        }
-    }
+    private static bool IsRestricted => OperatingSystem.IsLinux() && LinuxPrivilege.IsRestricted;
 
     public static HelperReport TrimProcess(int pid, ulong expectedStartTicks)
     {
-        if (!IsRoot)
-            return Fail("Процесс " + pid, "Для очистки процесса необходимы root и CAP_SYS_NICE.");
+        if (!IsRestricted)
+            return Fail("Процесс " + pid, "Для очистки процесса необходима CAP_SYS_NICE.");
 
         if (pid <= 1 || pid == Environment.ProcessId || expectedStartTicks == 0)
             return Fail("Процесс", "Недопустимый PID или идентификатор процесса.");
+
+        uint caller = GetEffectiveUserId();
+        if (caller == 0 || AutomaticCleanup.LinuxUid(pid) != caller)
+            return Fail("Процесс " + pid, "Процесс принадлежит другому пользователю.");
 
         long fd = PidfdOpen(SysPidfdOpen, pid, 0);
         if (fd < 0)
@@ -125,56 +108,6 @@ internal static class LinuxCleanupExecutor
         {
             CloseFd((int)fd);
         }
-    }
-
-    public static async Task<HelperReport> RunAutoAsync(
-        int threshold,
-        int cooldownMinutes,
-        int parentPid,
-        ulong parentStartTicks,
-        string markerPath,
-        string reportPath,
-        CancellationToken cancellationToken = default)
-    {
-        if (!IsRoot)
-            return Fail("Автоочистка", "Для автоочистки требуются права root.");
-
-        if (!File.Exists(markerPath))
-            return Fail("Автоочистка", "Маркер сессии автоочистки не найден.");
-
-        if (!LinuxProcfs.TryReadStartTicks(parentPid, out var observed) || observed != parentStartTicks)
-            return Fail("Автоочистка", "Родительский процесс не найден.");
-
-        HelperReportIo.WriteReport(reportPath,
-            new HelperReport(true, "READY", [new CleanupStep("Автоочистка", true, "Активна")], DateTimeOffset.UtcNow));
-
-        DateTimeOffset nextAttempt = DateTimeOffset.MinValue;
-        var monitoring = new LinuxProcfs();
-        while (!cancellationToken.IsCancellationRequested &&
-               File.Exists(markerPath) &&
-               LinuxProcfs.TryReadStartTicks(parentPid, out observed) &&
-               observed == parentStartTicks)
-        {
-            try
-            {
-                var memory = monitoring.ReadMemory();
-                var now = DateTimeOffset.UtcNow;
-                if (AutoCleanupPolicy.ShouldClean(memory.UsedPercent, threshold, now, nextAttempt))
-                {
-                    nextAttempt = now.AddMinutes(cooldownMinutes);
-                    var stepReport = CleanCache();
-                    HelperReportIo.WriteReport(reportPath, stepReport);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
-            {
-                // Keep monitoring loop resilient against transient procfs races.
-            }
-
-            await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
-        }
-
-        return new HelperReport(true, "Автоочистка завершена.", [new CleanupStep("Автоочистка", true, "Остановлена")], DateTimeOffset.UtcNow);
     }
 
     private static HelperReport Fail(string step, string reason) =>

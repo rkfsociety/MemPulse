@@ -10,9 +10,11 @@ if (-not $Version -or $Version -notmatch '^\d+\.\d+\.\d+$') {
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$compiler = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Inno Setup 6\\ISCC.exe'
-
-if (-not (Test-Path $compiler)) { Write-Warning "Inno Setup compiler not found at $compiler. Skipping installer build."; exit 0 }
+$compiler = @(
+    (Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Inno Setup 6\ISCC.exe'),
+    (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $compiler) { throw 'Inno Setup compiler not found.' }
 
 if (-not (Test-Path (Join-Path $root 'publish\MemPulse.exe')) -or -not (Test-Path (Join-Path $root 'publish\MemPulse.Helper.exe'))) {
     throw 'Publish win-x64 MemPulse.exe and MemPulse.Helper.exe to publish/ first.'

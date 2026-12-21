@@ -1,6 +1,9 @@
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
+#ifndef PublishDir
+  #define PublishDir "..\publish"
+#endif
 
 #define AppName "MemPulse"
 #define AppPublisher "Разработчики MemPulse"
@@ -33,17 +36,22 @@ UsePreviousAppDir=yes
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+english.StartMemPulse=Start MemPulse
+russian.StartMemPulse=Запустить MemPulse
 
 [Files]
-Source: "..\publish\MemPulse.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\publish\MemPulse.Helper.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PublishDir}\MemPulse.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PublishDir}\MemPulse.Helper.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\MemPulse"; Filename: "{app}\{#AppExeName}"
 Name: "{autodesktop}\MemPulse"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Tasks]
-Name: "desktopicon"; Description: "Создать ярлык на рабочем столе"; GroupDescription: "Дополнительные ярлыки:"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "Запустить MemPulse"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Description: "{cm:StartMemPulse}"; Flags: nowait postinstall skipifsilent

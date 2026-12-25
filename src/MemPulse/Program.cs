@@ -1,34 +1,42 @@
-﻿using Avalonia;
+using Avalonia;
 using MemPulse.Core;
 
 namespace MemPulse;
 
 internal static class Program
 {
-    private const string SingleInstanceMutexName = @"Local\MemPulse.SingleInstance";
+    private const string SingleInstanceMutexName = "MemPulse.SingleInstance";
 
     [STAThread]
     public static int Main(string[] args)
     {
+        bool smokeTest = args.Any(a => string.Equals(a, "--startup-smoke-test", StringComparison.OrdinalIgnoreCase));
+        try
+        {
+            // Защита действует до восстановления обновления, логов, UI и автозапуска.
+            // Обновлятор ждёт завершения предыдущего процесса и только после
+            // освобождения mutex запускает новую версию с --update-ack.
+            if (SingleInstance.TryRun(SingleInstanceMutexName, () => Start(args, smokeTest), out int result))
+                return result;
+
+            Console.WriteLine("Обнаружен уже запущенный экземпляр MemPulse. Выход.");
+            // Проверка запуска и подтверждение обновления не должны сообщать
+            // об успешном старте, если UI на самом деле не был создан.
+            return smokeTest || args.Contains("--update-ack", StringComparer.OrdinalIgnoreCase) ? 1 : 0;
+        }
+        catch (Exception ex)
+        {
+            // При недоступной блокировке не запускаем второй экземпляр.
+            Console.Error.WriteLine("Не удалось запустить MemPulse: " + ex.Message);
+            return 1;
+        }
+    }
+
+    private static int Start(string[] args, bool smokeTest)
+    {
         if (PortableUpdater.RecoverIfNeeded(args)) return 0;
         StartupLog.Initialize();
-
-        bool smokeTest = args.Any(a => string.Equals(a, "--startup-smoke-test", StringComparison.OrdinalIgnoreCase));
         App.IsSmokeTestMode = smokeTest;
-
-        Mutex? instanceMutex = null;
-        if (!smokeTest)
-        {
-            bool createdNew;
-            instanceMutex = new Mutex(true, SingleInstanceMutexName, out createdNew);
-            if (!createdNew)
-            {
-                StartupLog.Info("Обнаружен уже запущенный экземпляр MemPulse. Выход.");
-                instanceMutex.Dispose();
-                return 0;
-            }
-        }
-
         try
         {
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
@@ -38,11 +46,6 @@ internal static class Program
         {
             StartupLog.Fatal("Необработанное исключение при запуске MemPulse", ex);
             return 1;
-        }
-        finally
-        {
-            instanceMutex?.ReleaseMutex();
-            instanceMutex?.Dispose();
         }
     }
 

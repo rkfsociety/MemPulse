@@ -716,43 +716,64 @@ internal sealed class MemPulseRootView : UserControl
         _autoCleanToggle.IsCheckedChanged += async (_, _) =>
         {
             if (!_suppressSettingsEvents)
-                await UpdateSettingAsync(s => s.AutoClean = _autoCleanToggle.IsChecked == true);
+            {
+                bool enabled = _autoCleanToggle.IsChecked == true;
+                await UpdateSettingAsync(s => s.AutoClean = enabled);
+            }
         };
 
         _fullscreenToggle.IsCheckedChanged += async (_, _) =>
         {
             if (!_suppressSettingsEvents)
-                await UpdateSettingAsync(s => s.SkipAutoCleanInFullscreen = _fullscreenToggle.IsChecked == true);
+            {
+                bool enabled = _fullscreenToggle.IsChecked == true;
+                await UpdateSettingAsync(s => s.SkipAutoCleanInFullscreen = enabled);
+            }
         };
 
         _startupToggle.IsCheckedChanged += async (_, _) =>
         {
             if (!_suppressSettingsEvents)
-                await UpdateSettingAsync(s => s.StartWithWindows = _startupToggle.IsChecked == true);
+            {
+                bool enabled = _startupToggle.IsChecked == true;
+                await UpdateSettingAsync(s => s.StartWithWindows = enabled);
+            }
         };
 
         _minimizeTrayToggle.IsCheckedChanged += async (_, _) =>
         {
             if (!_suppressSettingsEvents)
-                await UpdateSettingAsync(s => s.MinimizeToTray = _minimizeTrayToggle.IsChecked == true);
+            {
+                bool enabled = _minimizeTrayToggle.IsChecked == true;
+                await UpdateSettingAsync(s => s.MinimizeToTray = enabled);
+            }
         };
 
         _closeTrayToggle.IsCheckedChanged += async (_, _) =>
         {
             if (!_suppressSettingsEvents)
-                await UpdateSettingAsync(s => s.CloseToTray = _closeTrayToggle.IsChecked == true);
+            {
+                bool enabled = _closeTrayToggle.IsChecked == true;
+                await UpdateSettingAsync(s => s.CloseToTray = enabled);
+            }
         };
 
         _hotkeyToggle.IsCheckedChanged += async (_, _) =>
         {
             if (!_suppressSettingsEvents)
-                await UpdateSettingAsync(s => s.GlobalHotkeyEnabled = _hotkeyToggle.IsChecked == true);
+            {
+                bool enabled = _hotkeyToggle.IsChecked == true;
+                await UpdateSettingAsync(s => s.GlobalHotkeyEnabled = enabled);
+            }
         };
 
         _checkUpdatesToggle.IsCheckedChanged += async (_, _) =>
         {
             if (!_suppressSettingsEvents)
-                await UpdateSettingAsync(s => s.CheckForUpdates = _checkUpdatesToggle.IsChecked == true);
+            {
+                bool enabled = _checkUpdatesToggle.IsChecked == true;
+                await UpdateSettingAsync(s => s.CheckForUpdates = enabled);
+            }
         };
     }
 
@@ -785,22 +806,16 @@ internal sealed class MemPulseRootView : UserControl
         }
     }
 
-    private async Task UpdateSettingAsync(Action<AppSettings> mutate)
-    {
-        var copy = _controller.Settings.Copy();
-        mutate(copy);
-        await _controller.SaveSettingsAsync(copy);
-    }
+    private Task UpdateSettingAsync(Action<AppSettings> mutate) => _controller.UpdateSettingsAsync(mutate);
 
     private async Task SaveWhitelistAsync()
     {
-        var copy = _controller.Settings.Copy();
-        copy.ExcludedProcesses = ProcessExclusion.ParseList(_whitelistBox.Text);
-        await _controller.SaveSettingsAsync(copy);
+        var processes = ProcessExclusion.ParseList(_whitelistBox.Text);
+        await UpdateSettingAsync(s => s.ExcludedProcesses = processes);
         await _controller.Context.Dialogs.ShowInfoAsync(
             "Исключения сохранены",
-            copy.ExcludedProcesses.Count > 0
-                ? $"Исключённые процессы ({copy.ExcludedProcesses.Count}): {ProcessExclusion.FormatList(copy.ExcludedProcesses)}"
+            processes.Count > 0
+                ? $"Исключённые процессы ({processes.Count}): {ProcessExclusion.FormatList(processes)}"
                 : "Белый список процессов очищен.");
     }
 
@@ -809,9 +824,8 @@ internal sealed class MemPulseRootView : UserControl
         var button = ModuleTheme.CreateSecondaryButton("Сохранить процессы");
         button.Click += async (_, _) =>
         {
-            var copy = _controller.Settings.Copy();
-            copy.AutoCleanProcesses = AutoCleanupPolicy.NormalizeTargets(ProcessExclusion.ParseList(_autoTargetsBox.Text));
-            await _controller.SaveSettingsAsync(copy);
+            var targets = AutoCleanupPolicy.NormalizeTargets(ProcessExclusion.ParseList(_autoTargetsBox.Text));
+            await UpdateSettingAsync(s => s.AutoCleanProcesses = targets);
         };
         return button;
     }

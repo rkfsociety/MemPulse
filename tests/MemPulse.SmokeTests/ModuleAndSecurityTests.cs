@@ -164,6 +164,104 @@ public sealed class ModuleAndSecurityTests
     }
 
     [Fact]
+    public async Task Settings_ConcurrentEditsPreserveUnrelatedFields()
+    {
+        var directory = Directory.CreateTempSubdirectory("mempulse-settings-");
+        try
+        {
+            var context = new FakeHostContext(directory.FullName);
+            await using var controller = new MemPulseController(context, new CountingMonitor());
+            await controller.InitializeAsync();
+            var store = (FakeSettingsStore)context.Settings;
+            store.BlockNextSave = true;
+            var first = controller.UpdateSettingsAsync(s => s.RefreshSeconds = 7);
+            await store.SaveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var second = controller.UpdateSettingsAsync(s => s.CloseToTray = true);
+            var third = controller.ToggleProcessExclusionAsync("example.exe");
+            store.ReleaseSave.TrySetResult();
+            await Task.WhenAll(first, second, third);
+            var saved = await store.LoadAsync<AppSettings>("settings");
+            Assert.NotNull(saved);
+            Assert.Equal(7, saved.RefreshSeconds);
+            Assert.True(saved.CloseToTray);
+            Assert.Contains("example", saved.ExcludedProcesses);
+            Assert.False(saved.AutoClean);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    private sealed class FailingMonitor : IMemoryMonitorService
+    {
+        public int Reads { get; private set; }
+        public bool Available { get; set; }
+        public MemoryUsage ReadMemory()
+        {
+            Reads++;
+            if (!Available) throw new IOException("Telemetry unavailable");
+            return new(100, 50, 0, 0, 0);
+        }
+        public IReadOnlyList<ProcessUsage> ReadProcesses() => [];
+    }
+
+    [Fact]
+    public async Task Summary_DoesNotRetryFailingTelemetrySynchronously_AndRecovers()
+    {
+        var directory = Directory.CreateTempSubdirectory("mempulse-summary-");
+        try
+        {
+            var monitor = new FailingMonitor();
+            await using var controller = new MemPulseController(new FakeHostContext(directory.FullName), monitor);
+            await controller.InitializeAsync();
+            Assert.Contains("нет данных", controller.BuildSummary().Headline);
+            Assert.Contains("нет данных", controller.BuildSummary().Headline);
+            Assert.Equal(1, monitor.Reads);
+            monitor.Available = true;
+            await controller.PollAsync();
+            Assert.Contains("50%", controller.BuildSummary().Headline);
+            Assert.Equal(2, monitor.Reads);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    private sealed class BlockingProcessMonitor : IMemoryMonitorService
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ulong Available { get; set; } = 80;
+        public MemoryUsage ReadMemory() => new(100, Available, 0, 0, 0);
+        public IReadOnlyList<ProcessUsage> ReadProcesses()
+        {
+            Entered.TrySetResult();
+            if (!Release.Task.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Test monitor timed out.");
+            return [];
+        }
+    }
+
+    [Fact]
+    public async Task Disposal_SuppressesSnapshotFromInFlightProcessRead()
+    {
+        var directory = Directory.CreateTempSubdirectory("mempulse-dispose-");
+        try
+        {
+            var context = new FakeHostContext(directory.FullName);
+            var monitor = new BlockingProcessMonitor();
+            await using var controller = new MemPulseController(context, monitor);
+            await controller.InitializeAsync();
+            int refreshes = context.RefreshRequestedCount;
+            monitor.Available = 50;
+            var pending = controller.RefreshOnceAsync();
+            await monitor.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await controller.DisposeAsync();
+            monitor.Release.TrySetResult();
+            await pending;
+            Assert.Equal(80UL, controller.LatestMemory.Available);
+            Assert.Equal(refreshes, context.RefreshRequestedCount);
+            Assert.Empty(controller.RamHistorySamples);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
     public async Task PulseModule_Lifecycle_InitializeSummaryAndDisposeWork()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "mempulse-modtest-" + Guid.NewGuid().ToString("N"));
@@ -303,12 +401,20 @@ public sealed class ModuleAndSecurityTests
     private sealed class FakeSettingsStore : IPulseSettingsStore
     {
         private readonly Dictionary<string, object> _store = new();
+        public bool BlockNextSave { get; set; }
+        public TaskCompletionSource SaveEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseSave { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<T?> LoadAsync<T>(string key, CancellationToken cancellationToken = default) where T : class =>
             Task.FromResult(_store.TryGetValue(key, out var val) ? val as T : null);
-        public Task SaveAsync<T>(string key, T value, CancellationToken cancellationToken = default) where T : class
+        public async Task SaveAsync<T>(string key, T value, CancellationToken cancellationToken = default) where T : class
         {
+            if (BlockNextSave)
+            {
+                BlockNextSave = false;
+                SaveEntered.TrySetResult();
+                await ReleaseSave.Task.WaitAsync(cancellationToken);
+            }
             _store[key] = value;
-            return Task.CompletedTask;
         }
         public Task DeleteAsync(string key, CancellationToken cancellationToken = default)
         {

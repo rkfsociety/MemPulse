@@ -26,6 +26,7 @@ internal sealed class MemPulseController : IAsyncDisposable
     private readonly SemaphoreSlim _cleanGate = new(1, 1);
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private readonly CancellationTokenSource _disposeCts = new();
+    private readonly CancellationToken _lifetimeToken;
 
     private DispatcherTimer? _timer;
     private AppSettings _settings = new();
@@ -61,6 +62,7 @@ internal sealed class MemPulseController : IAsyncDisposable
         Func<string, bool>? trustedLinuxHelper = null)
     {
         _context = context;
+        _lifetimeToken = _disposeCts.Token;
         _standaloneBridge = context as IStandaloneHostBridge;
         _monitor = monitor ?? PlatformServices.CreateMemoryMonitor();
         _fullscreenDetector = fullscreenDetector ?? PlatformServices.CreateFullscreenDetector();
@@ -113,10 +115,17 @@ internal sealed class MemPulseController : IAsyncDisposable
 
     public void ActivateView()
     {
-        if (_viewCreated) return;
+        if (_disposed || _viewCreated) return;
         _viewCreated = true;
         StartPollingIfUiAvailable();
-        _ = RefreshOnceAsync(_disposeCts.Token);
+        _ = RefreshOnActivationAsync();
+    }
+
+    private async Task RefreshOnActivationAsync()
+    {
+        try { await RefreshOnceAsync(_lifetimeToken).ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        catch (Exception) { /* Ошибка уже записана RefreshAsync. */ }
     }
 
     public void DeactivateView() => _viewCreated = false;
@@ -126,7 +135,7 @@ internal sealed class MemPulseController : IAsyncDisposable
     {
         _processViewMode = Math.Clamp(mode, 0, 2);
         _lastProcessSampleUtc = DateTime.MinValue;
-        if (_viewCreated && mode != 0) _ = PollAsync(_disposeCts.Token);
+        if (_viewCreated && mode != 0) _ = PollAsync(_lifetimeToken);
     }
 
     private void StartPollingIfUiAvailable()
@@ -144,12 +153,8 @@ internal sealed class MemPulseController : IAsyncDisposable
 
     public PulseStatusSummary BuildSummary()
     {
+        // Хост получает последний снимок без повторного синхронного запроса ОС.
         var mem = _latestMemory;
-        if (mem.Total == 0)
-        {
-            mem = _monitor.ReadMemory();
-            _latestMemory = mem;
-        }
 
         string headline = mem.Total > 0
             ? $"ОЗУ: {mem.UsedPercent:F0}% ({Format.Bytes(mem.Used)} / {Format.Bytes(mem.Total)})"
@@ -184,15 +189,20 @@ internal sealed class MemPulseController : IAsyncDisposable
         if (_disposed)
             return;
 
-        if (!await _refreshGate.WaitAsync(forceProcesses ? Timeout.Infinite : 0, cancellationToken).ConfigureAwait(false))
-            return;
+        try
+        {
+            if (!await _refreshGate.WaitAsync(forceProcesses ? Timeout.Infinite : 0, cancellationToken).ConfigureAwait(false))
+                return;
+        }
+        catch (OperationCanceledException) { return; }
 
         try
         {
+            if (_disposed) return;
             if (summaryOnly)
             {
                 var memory = await Task.Run(_monitor.ReadMemory, cancellationToken).ConfigureAwait(false);
-                if (!_disposed)
+                if (!_disposed && !cancellationToken.IsCancellationRequested)
                 {
                     bool changed = SummaryChanged(_latestMemory, memory);
                     _latestMemory = memory;
@@ -219,6 +229,7 @@ internal sealed class MemPulseController : IAsyncDisposable
                 return (mem, grouped);
             }, cancellationToken).ConfigureAwait(false);
 
+            if (_disposed || cancellationToken.IsCancellationRequested) return;
             bool summaryChanged = SummaryChanged(_latestMemory, usage);
             _latestMemory = usage;
             _latestGroups = groups;
@@ -266,12 +277,25 @@ internal sealed class MemPulseController : IAsyncDisposable
             Format.Bytes(previous.Total) != Format.Bytes(current.Total);
     }
 
-    public async Task SaveSettingsAsync(AppSettings updated, CancellationToken cancellationToken = default)
+    public Task SaveSettingsAsync(AppSettings updated, CancellationToken cancellationToken = default) =>
+        PersistSettingsAsync(() => updated.Copy(), cancellationToken);
+
+    // Копируем актуальные настройки только после получения очереди сохранения.
+    // Два одновременных изменения разных полей не должны перезаписывать друг друга.
+    public Task UpdateSettingsAsync(Action<AppSettings> mutate, CancellationToken cancellationToken = default) =>
+        PersistSettingsAsync(() =>
+        {
+            var next = _settings.Copy();
+            mutate(next);
+            return next;
+        }, cancellationToken);
+
+    private async Task PersistSettingsAsync(Func<AppSettings> create, CancellationToken cancellationToken)
     {
         await _settingsGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var normalized = AppSettings.Normalize(updated.Copy());
+            var normalized = AppSettings.Normalize(create());
             var previous = _settings;
             await _context.Settings.SaveAsync("settings", normalized, cancellationToken).ConfigureAwait(false);
             _settings = normalized;
@@ -281,7 +305,7 @@ internal sealed class MemPulseController : IAsyncDisposable
 
             if (_standaloneBridge is not null)
             {
-                if (_standaloneBridge.SupportsWindowsStartup)
+                if (_standaloneBridge.SupportsWindowsStartup && previous.StartWithWindows != normalized.StartWithWindows)
                     _standaloneBridge.ApplyStartupSetting(normalized.StartWithWindows);
                 _standaloneBridge.OnSettingsChanged(normalized);
             }
@@ -317,23 +341,17 @@ internal sealed class MemPulseController : IAsyncDisposable
         if (string.IsNullOrEmpty(normalized))
             return;
 
-        var copy = _settings.Copy();
-        bool existed = copy.ExcludedProcesses.Any(x =>
-            string.Equals(ProcessExclusion.NormalizeName(x), normalized, StringComparison.OrdinalIgnoreCase));
-
-        if (existed)
+        bool existed = false;
+        await UpdateSettingsAsync(copy =>
         {
-            copy.ExcludedProcesses.RemoveAll(x =>
+            existed = copy.ExcludedProcesses.Any(x =>
                 string.Equals(ProcessExclusion.NormalizeName(x), normalized, StringComparison.OrdinalIgnoreCase));
-        }
-        else
-        {
-            copy.ExcludedProcesses.Add(normalized);
-        }
-
-        copy.ExcludedProcesses = ProcessExclusion.NormalizeList(copy.ExcludedProcesses);
-        await SaveSettingsAsync(copy, cancellationToken).ConfigureAwait(false);
-
+            if (existed)
+                copy.ExcludedProcesses.RemoveAll(x =>
+                    string.Equals(ProcessExclusion.NormalizeName(x), normalized, StringComparison.OrdinalIgnoreCase));
+            else
+                copy.ExcludedProcesses.Add(normalized);
+        }, cancellationToken).ConfigureAwait(false);
         StatusBannerText = existed
             ? $"Процесс «{normalized}» удалён из белого списка."
             : $"Процесс «{normalized}» добавлен в белый список очистки.";
@@ -649,13 +667,14 @@ internal sealed class MemPulseController : IAsyncDisposable
     private void OnTimerTick(object? sender, EventArgs e)
     {
         if (!_disposed)
-            _ = PollAsync(_disposeCts.Token);
+            _ = PollAsync(_lifetimeToken);
     }
 
     private void NotifyStateChanged()
     {
+        if (_disposed) return;
         if (Application.Current is not null)
-            Dispatcher.UIThread.Post(() => StateChanged?.Invoke());
+            Dispatcher.UIThread.Post(() => { if (!_disposed) StateChanged?.Invoke(); });
         else
             StateChanged?.Invoke();
     }

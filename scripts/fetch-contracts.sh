@@ -2,46 +2,46 @@
 set -euo pipefail
 
 VERSION="${1:-1.0.0}"
-TAG="${2:-v0.1.2}"
-PIN="340e85e56fd8090155646d4ab5567278d0d62947697d97ce992e578d8c9abb2d"
-use_pin() { [[ "$TAG" == "v0.1.2" && "$VERSION" == "1.0.0" ]]; }
+# Оригинальные пакеты и независимые контрольные суммы из точного Git-коммита.
+case "$VERSION" in
+  1.0.0) EXPECTED="340e85e56fd8090155646d4ab5567278d0d62947697d97ce992e578d8c9abb2d"; SIZE=11878 ;;
+  1.0.1) EXPECTED="92bacd699844a86055be9d1526f2fb16673d72deec209fe3454b61643943981d"; SIZE=11879 ;;
+  *) echo "Unsupported PCPulse.Contracts version: $VERSION" >&2; exit 1 ;;
+esac
+# Старый аргумент tag остаётся только проверкой известного происхождения.
+TAG="${2:-}"
+if [[ -n "$TAG" ]] && ! { [[ "$VERSION" == "1.0.0" && "$TAG" == "v0.1.2" ]] ||
+  [[ "$VERSION" == "1.0.1" && ( "$TAG" == "v0.1.4" || "$TAG" == "contracts-v1.0.1" ) ]]; }; then
+  echo "Unknown PCPulse.Contracts source tag: $TAG" >&2; exit 1
+fi
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-FEED_DIR="$ROOT_DIR/.nuget-local"
-mkdir -p "$FEED_DIR"
+PACKAGES_DIR="$ROOT_DIR/.nuget-local"
+mkdir -p "$PACKAGES_DIR"
+PACKAGE_FILE="PCPulse.Contracts.$VERSION.nupkg"
+DESTINATION="$PACKAGES_DIR/$PACKAGE_FILE"
+URL="https://raw.githubusercontent.com/rkfsociety/PCPulse/40b4655fdd4b3d38ce4d9733db23c65eaf7c46a4/contracts/packages/$PACKAGE_FILE"
 
-PACKAGE_NAME="PCPulse.Contracts.${VERSION}.nupkg"
-PACKAGE_PATH="$FEED_DIR/$PACKAGE_NAME"
-SHA_PATH="$PACKAGE_PATH.sha256"
-BASE_URL="https://github.com/rkfsociety/PCPulse/releases/download/${TAG}"
-
-verify_checksum() {
-  [[ -f "$PACKAGE_PATH" && -f "$SHA_PATH" ]] || return 1
-  local expected actual
-  expected="$(awk '{print tolower($1)}' "$SHA_PATH" | tr -d '\r\n')"
-  [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || return 1
-  if use_pin && [[ "$expected" != "$PIN" ]]; then return 1; fi
-  actual="$(sha256sum "$PACKAGE_PATH" | awk '{print tolower($1)}')"
-  [[ "$actual" == "$expected" ]]
+verify_package() {
+  [[ -f "$1" ]] && [[ "$(wc -c < "$1")" -eq "$SIZE" ]] &&
+    [[ "$(sha256sum "$1" | cut -d ' ' -f1)" == "$EXPECTED" ]]
 }
 
-if verify_checksum; then
-  echo "PCPulse.Contracts $VERSION already cached and verified in .nuget-local."
+if [[ -L "$DESTINATION" ]] || { [[ -e "$DESTINATION" ]] && [[ ! -f "$DESTINATION" ]]; }; then
+  echo "Invalid local PCPulse.Contracts package path" >&2; exit 1
+fi
+if verify_package "$DESTINATION"; then
+  echo "PCPulse.Contracts $VERSION already present and verified."
   exit 0
 fi
 
-echo "Downloading $BASE_URL/$PACKAGE_NAME ..."
-if use_pin; then
-  echo "$PIN  $PACKAGE_NAME" > "$SHA_PATH"
-else
-  curl -fsSL "$BASE_URL/$PACKAGE_NAME.sha256" -o "$SHA_PATH"
+# Временный файл создаётся в том же каталоге для атомарного переименования.
+TEMP="$(mktemp "$DESTINATION.XXXXXX")"
+trap 'rm -f -- "$TEMP"' EXIT
+curl --proto '=https' --max-time 60 --max-filesize "$SIZE" -fsS "$URL" -o "$TEMP"
+if ! verify_package "$TEMP"; then
+  echo "SHA-256 or size verification failed for $PACKAGE_FILE" >&2; exit 1
 fi
-curl -fsSL "$BASE_URL/$PACKAGE_NAME" -o "$PACKAGE_PATH"
-
-if ! verify_checksum; then
-  rm -f "$PACKAGE_PATH"
-  echo "SHA-256 verification failed for $PACKAGE_NAME" >&2
-  exit 1
-fi
-
-echo "Verified $PACKAGE_NAME in $FEED_DIR."
+mv -f -- "$TEMP" "$DESTINATION"
+verify_package "$DESTINATION" || { echo "Local package failed verification" >&2; exit 1; }
+echo "Verified $PACKAGE_FILE in $PACKAGES_DIR."

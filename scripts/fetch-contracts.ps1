@@ -1,48 +1,64 @@
 param(
     [string]$Version = '1.0.0',
-    [string]$Tag = 'v0.1.2'
+    [string]$Tag = ''
 )
-
 $ErrorActionPreference = 'Stop'
-$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$feedDir = Join-Path $root '.nuget-local'
-New-Item -ItemType Directory -Path $feedDir -Force | Out-Null
 
-$packageName = "PCPulse.Contracts.$Version.nupkg"
-$packagePath = Join-Path $feedDir $packageName
-$shaPath = "$packagePath.sha256"
-
-$baseUrl = "https://github.com/rkfsociety/PCPulse/releases/download/$Tag"
-$packageUrl = "$baseUrl/$packageName"
-$pinned = '340e85e56fd8090155646d4ab5567278d0d62947697d97ce992e578d8c9abb2d'
-$usePin = $Tag -eq 'v0.1.2' -and $Version -eq '1.0.0'
-
-function Test-PackageChecksum([string]$pkg, [string]$shaFile) {
-    if (!(Test-Path $pkg) -or !(Test-Path $shaFile)) { return $false }
-    $expectedLine = (Get-Content $shaFile -Raw).Trim()
-    if ($expectedLine -notmatch '^([a-fA-F0-9]{64})\b') { return $false }
-    $expected = $Matches[1].ToLowerInvariant()
-    if ($usePin -and $expected -ne $pinned) { return $false }
-    $actual = (Get-FileHash $pkg -Algorithm SHA256).Hash.ToLowerInvariant()
-    return $actual -eq $expected
+# Контрольная сумма закреплена независимо от сервера и локального кэша.
+# Разрешены только оригинальные пакеты PCPulse, сохранённые в точном Git-коммите.
+switch -CaseSensitive ($Version) {
+    '1.0.0' { $expected = '340e85e56fd8090155646d4ab5567278d0d62947697d97ce992e578d8c9abb2d'; $size = 11878 }
+    '1.0.1' { $expected = '92bacd699844a86055be9d1526f2fb16673d72deec209fe3454b61643943981d'; $size = 11879 }
+    default { throw "Неподдерживаемая версия PCPulse.Contracts: $Version" }
+}
+# Старый параметр сохраняется для совместимости; адрес загрузки от него не зависит.
+if ($Tag -and !(($Version -ceq '1.0.0' -and $Tag -ceq 'v0.1.2') -or
+    ($Version -ceq '1.0.1' -and $Tag -cin @('v0.1.4', 'contracts-v1.0.1')))) {
+    throw "Неизвестный исходный тег PCPulse.Contracts: $Tag"
 }
 
-if (Test-PackageChecksum $packagePath $shaPath) {
-    Write-Host "PCPulse.Contracts $Version already cached and verified in .nuget-local."
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$packagesDir = Join-Path $root '.nuget-local'
+New-Item -ItemType Directory -Force -Path $packagesDir | Out-Null
+$packageFile = "PCPulse.Contracts.$Version.nupkg"
+$destination = Join-Path $packagesDir $packageFile
+$url = "https://raw.githubusercontent.com/rkfsociety/PCPulse/40b4655fdd4b3d38ce4d9733db23c65eaf7c46a4/contracts/packages/$packageFile"
+
+function Test-PackageChecksum([string]$path) {
+    return (Test-Path -LiteralPath $path -PathType Leaf) -and
+        (Get-Item -LiteralPath $path).Length -eq $size -and
+        (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ieq $expected
+}
+
+if (Test-Path -LiteralPath $destination) {
+    $entry = Get-Item -LiteralPath $destination -Force
+    if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Некорректный путь к локальному пакету PCPulse.Contracts.'
+    }
+}
+if (Test-PackageChecksum $destination) {
+    Write-Host "PCPulse.Contracts $Version уже проверен: $destination"
     exit 0
 }
 
-Write-Host "Downloading $packageUrl ..."
-if ($usePin) {
-    "$pinned  $packageName" | Set-Content $shaPath -Encoding ascii
-} else {
-    Invoke-WebRequest -Uri "$baseUrl/$packageName.sha256" -OutFile $shaPath
+# Загружаем в уникальный файл в том же каталоге, не затрагивая существующий пакет.
+# Публикация в локальный кэш только после проверки размера и SHA-256.
+$temp = "$destination.$([Guid]::NewGuid().ToString('N')).tmp"
+$owned = $false
+try {
+    [IO.File]::Open($temp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None).Dispose()
+    $owned = $true
+    Write-Host "Downloading $url ..."
+    Invoke-WebRequest -Uri $url -OutFile $temp -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 60
+    if (!(Test-PackageChecksum $temp)) { throw "SHA-256 или размер не совпадает: $packageFile" }
+    if ([IO.File]::Exists($destination)) {
+        [IO.File]::Replace($temp, $destination, [NullString]::Value)
+    } else {
+        [IO.File]::Move($temp, $destination)
+    }
+} finally {
+    if ($owned -and [IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
 }
-Invoke-WebRequest -Uri $packageUrl -OutFile $packagePath
 
-if (-not (Test-PackageChecksum $packagePath $shaPath)) {
-    Remove-Item $packagePath -Force -ErrorAction SilentlyContinue
-    throw "SHA-256 verification failed for $packageName."
-}
-
-Write-Host "Verified $packageName in $feedDir."
+if (!(Test-PackageChecksum $destination)) { throw "Локальный пакет не прошёл контрольную проверку: $packageFile" }
+Write-Host "Verified $packageFile in $packagesDir."

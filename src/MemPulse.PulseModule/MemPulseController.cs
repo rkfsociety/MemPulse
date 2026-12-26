@@ -184,6 +184,19 @@ internal sealed class MemPulseController : IAsyncDisposable
     internal Task PollAsync(CancellationToken cancellationToken = default) =>
         RefreshAsync(summaryOnly: !_viewCreated, cancellationToken);
 
+    // Один фактический замер RAM — одна точка истории, независимо от
+    // выбранной вкладки. Не читаем ОС повторно и не выдумываем нулевые значения.
+    private void AppendMemorySample(MemoryUsage usage, CancellationToken cancellationToken)
+    {
+        if (usage.Total == 0 || usage.Available > usage.Total) return;
+        lock (_samplesGate)
+        {
+            if (_disposed || cancellationToken.IsCancellationRequested) return;
+            if (_ramSamples.Count >= HistoryCapacity) _ramSamples.Dequeue();
+            _ramSamples.Enqueue(usage.UsedPercent);
+        }
+    }
+
     private async Task RefreshAsync(bool summaryOnly, CancellationToken cancellationToken, bool forceProcesses = false)
     {
         if (_disposed)
@@ -206,6 +219,7 @@ internal sealed class MemPulseController : IAsyncDisposable
                 {
                     bool changed = SummaryChanged(_latestMemory, memory);
                     _latestMemory = memory;
+                    AppendMemorySample(memory, cancellationToken);
                     UpdateAutoHeartbeat(memory);
                     if (changed)
                     {
@@ -235,11 +249,7 @@ internal sealed class MemPulseController : IAsyncDisposable
             _latestGroups = groups;
             if (readProcesses) _lastProcessSampleUtc = DateTime.UtcNow;
 
-            lock (_samplesGate)
-            {
-                if (_ramSamples.Count >= HistoryCapacity) _ramSamples.Dequeue();
-                _ramSamples.Enqueue(usage.UsedPercent);
-            }
+            AppendMemorySample(usage, cancellationToken);
 
             if (summaryChanged)
             {

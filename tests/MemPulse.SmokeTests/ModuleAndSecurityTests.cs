@@ -162,9 +162,15 @@ public sealed class ModuleAndSecurityTests
 
     private sealed class CountingMonitor : IMemoryMonitorService
     {
+        public ulong Total { get; set; } = 100;
         public ulong Available { get; set; } = 80;
+        public int MemoryReads { get; private set; }
         public int ProcessReads { get; private set; }
-        public MemoryUsage ReadMemory() => new(100, Available, 0, 0, 0);
+        public MemoryUsage ReadMemory()
+        {
+            MemoryReads++;
+            return new(Total, Available, 0, 0, 0);
+        }
         public IReadOnlyList<ProcessUsage> ReadProcesses()
         {
             ProcessReads++;
@@ -184,6 +190,8 @@ public sealed class ModuleAndSecurityTests
             await controller.InitializeAsync();
             var reads = monitor.ProcessReads;
             var requests = context.RefreshRequestedCount;
+            Assert.Equal(1, monitor.MemoryReads);
+            Assert.Equal(new[] { 20d }, controller.RamHistorySamples.Select(value => Math.Round(value)));
             await controller.PollAsync();
             Assert.Equal(requests, context.RefreshRequestedCount);
             monitor.Available = 55;
@@ -191,11 +199,15 @@ public sealed class ModuleAndSecurityTests
             Assert.Contains("45%", controller.BuildSummary().Headline);
             Assert.Equal(requests + 1, context.RefreshRequestedCount);
             Assert.Equal(reads, monitor.ProcessReads);
+            Assert.Equal(3, monitor.MemoryReads);
+            Assert.Equal(new[] { 20d, 20d, 45d }, controller.RamHistorySamples.Select(value => Math.Round(value)));
 
             controller.ActivateView();
-            for (int i = 0; i < 100 && monitor.ProcessReads == reads; i++)
+            for (int i = 0; i < 100 && controller.RamHistorySamples.Count < 4; i++)
                 await Task.Delay(10);
             Assert.Equal(reads + 1, monitor.ProcessReads);
+            Assert.Equal(4, monitor.MemoryReads);
+            Assert.Equal(new[] { 20d, 20d, 45d, 45d }, controller.RamHistorySamples.Select(value => Math.Round(value)));
             controller.DeactivateView();
             await controller.PollAsync();
             Assert.Equal(reads + 1, monitor.ProcessReads);
@@ -204,6 +216,47 @@ public sealed class ModuleAndSecurityTests
         {
             directory.Delete(true);
         }
+    }
+
+    [Fact]
+    public async Task HiddenRamHistory_IsBoundedAndSkipsMissingOrInconsistentSamples()
+    {
+        var directory = Directory.CreateTempSubdirectory("mempulse-hidden-history-");
+        try
+        {
+            var monitor = new CountingMonitor();
+            await using var controller = new MemPulseController(new FakeHostContext(directory.FullName), monitor);
+            await controller.InitializeAsync();
+            for (int i = 1; i <= 64; i++)
+            {
+                monitor.Available = (ulong)(100 - i);
+                await controller.PollAsync();
+            }
+            Assert.Equal(65, monitor.MemoryReads);
+            Assert.Equal(0, monitor.ProcessReads);
+            var expected = Enumerable.Range(5, 60).Select(i => (double)i).ToArray();
+            Assert.Equal(expected, controller.RamHistorySamples.Select(value => Math.Round(value)));
+
+            monitor.Total = 0;
+            monitor.Available = 0;
+            await controller.PollAsync();
+            monitor.Total = 100;
+            monitor.Available = 101;
+            await controller.PollAsync();
+            Assert.Equal(67, monitor.MemoryReads);
+            Assert.Equal(expected, controller.RamHistorySamples.Select(value => Math.Round(value)));
+
+            // Реальный нулевой и стопроцентный замеры не отбрасываются.
+            monitor.Available = 100;
+            await controller.PollAsync();
+            monitor.Available = 0;
+            await controller.PollAsync();
+            Assert.Equal(69, monitor.MemoryReads);
+            Assert.Equal(0, monitor.ProcessReads);
+            Assert.Equal(expected.Skip(2).Concat(new[] { 0d, 100d }),
+                controller.RamHistorySamples.Select(value => Math.Round(value)));
+        }
+        finally { directory.Delete(true); }
     }
 
     [Fact]
@@ -258,10 +311,12 @@ public sealed class ModuleAndSecurityTests
             Assert.Contains("нет данных", controller.BuildSummary().Headline);
             Assert.Contains("нет данных", controller.BuildSummary().Headline);
             Assert.Equal(1, monitor.Reads);
+            Assert.Empty(controller.RamHistorySamples);
             monitor.Available = true;
             await controller.PollAsync();
             Assert.Contains("50%", controller.BuildSummary().Headline);
             Assert.Equal(2, monitor.Reads);
+            Assert.Equal(new[] { 50d }, controller.RamHistorySamples.Select(value => Math.Round(value)));
         }
         finally { directory.Delete(true); }
     }
@@ -299,7 +354,7 @@ public sealed class ModuleAndSecurityTests
             await pending;
             Assert.Equal(80UL, controller.LatestMemory.Available);
             Assert.Equal(refreshes, context.RefreshRequestedCount);
-            Assert.Empty(controller.RamHistorySamples);
+            Assert.Equal(new[] { 20d }, controller.RamHistorySamples.Select(value => Math.Round(value)));
         }
         finally { directory.Delete(true); }
     }

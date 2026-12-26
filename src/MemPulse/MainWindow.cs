@@ -141,10 +141,11 @@ internal sealed class MainWindow : Window
     {
         foreach (var width in new[] { 640d, 1024d, 1440d, 640d })
         {
-            // SizeChanged переставляет Grid после первого Arrange. Повторные
-            // проходы проверяют и первичную отрисовку, и обратное изменение ширины.
+            // Повторные проходы обрабатывают ширину вложенного ScrollViewer и
+            // проверяют первичную отрисовку и обратное изменение ширины.
             for (int pass = 0; pass < 3; pass++)
             {
+                view.InvalidateMeasure();
                 view.Measure(new Size(width, 720));
                 view.Arrange(new Rect(0, 0, width, 720));
             }
@@ -163,8 +164,12 @@ internal sealed class MainWindow : Window
                           : right.Bounds.X >= left.Bounds.Right - 1);
             if (!Ordered(memory, chart, stacked) || !Ordered(processes, cleanup, stacked) ||
                 composition.Bounds.Width <= 0 || composition.Bounds.Height <= 0)
-                throw new InvalidOperationException($"Некорректная геометрия обзора MemPulse при ширине {width:F0}.");
-            StartupLog.Info($"Overview layout smoke test passed at {width:F0}px.");
+                throw new InvalidOperationException($"Некорректная геометрия обзора MemPulse при ширине {width:F0}: " +
+                    $"view={view.Bounds}; memory={memory.Bounds}; chart={chart.Bounds}; " +
+                    $"composition={composition.Bounds}; processes={processes.Bounds}; cleanup={cleanup.Bounds}; " +
+                    $"expected={(stacked ? "stack" : "columns")}.");
+            StartupLog.Info($"Overview layout smoke test passed at {width:F0}px: memory={memory.Bounds}; chart={chart.Bounds}; " +
+                $"composition={composition.Bounds}; processes={processes.Bounds}; cleanup={cleanup.Bounds}.");
         }
     }
 

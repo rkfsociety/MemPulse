@@ -373,7 +373,7 @@ internal sealed class MemPulseRootView : UserControl
         });
         chartCard.Name = "MemPulseOverviewHistoryChart";
 
-        var topGrid = OverviewPair(memoryCard, chartCard, "0.85*,2.15*");
+        var topGrid = OverviewPair(memoryCard, chartCard, 0.85 / 3.0);
 
         _compositionUsed.Foreground = ModuleTheme.AccentBrush;
         _compositionAvailable.Foreground = ModuleTheme.SuccessBrush;
@@ -435,7 +435,7 @@ internal sealed class MemPulseRootView : UserControl
         });
         historyCard.Name = "MemPulseOverviewCleanupHistory";
 
-        var bottomGrid = OverviewPair(topProcsCard, historyCard, "*,1.25*");
+        var bottomGrid = OverviewPair(topProcsCard, historyCard, 1.0 / 2.25);
 
         return new StackPanel
         {
@@ -455,29 +455,70 @@ internal sealed class MemPulseRootView : UserControl
         return line;
     }
 
-    private static Grid OverviewPair(Control left, Control right, string wideColumns)
+    private static Control OverviewPair(Control left, Control right, double leftShare) =>
+        new OverviewPairPanel(leftShare) { Children = { left, right } };
+
+    // Выбор раскладки в самом Measure/Arrange: первая отрисовка, изменение
+    // ширины и появление скроллбара не зависят от отложенного SizeChanged.
+    private sealed class OverviewPairPanel(double leftShare) : Panel
     {
-        var grid = new Grid
+        private const double Gap = 12;
+
+        private static Size ChildConstraint(double width) => new(Math.Max(0, width), double.PositiveInfinity);
+        private double LeftWidth(double width) => Math.Max(0, width - Gap) * leftShare;
+
+        protected override Size MeasureOverride(Size availableSize)
         {
-            ColumnDefinitions = new ColumnDefinitions(wideColumns),
-            ColumnSpacing = 12,
-            RowSpacing = 12
-        };
-        grid.Children.Add(left);
-        grid.Children.Add(right);
-        Grid.SetColumn(right, 1);
-        bool compact = false;
-        grid.SizeChanged += (_, e) =>
+            if (Children.Count != 2) throw new InvalidOperationException("Overview pair requires two cards.");
+            var left = Children[0];
+            var right = Children[1];
+            double width = availableSize.Width;
+            if (double.IsPositiveInfinity(width))
+            {
+                left.Measure(ChildConstraint(width));
+                right.Measure(ChildConstraint(width));
+                width = left.DesiredSize.Width + Gap + right.DesiredSize.Width;
+            }
+            return MeasureAtWidth(left, right, width);
+        }
+
+        private Size MeasureAtWidth(Control left, Control right, double width)
         {
-            bool next = OverviewColumnCount(e.NewSize.Width) == 1;
-            if (next == compact) return;
-            compact = next;
-            grid.ColumnDefinitions = new ColumnDefinitions(next ? "*" : wideColumns);
-            grid.RowDefinitions = new RowDefinitions(next ? "Auto,Auto" : "Auto");
-            Grid.SetColumn(right, next ? 0 : 1);
-            Grid.SetRow(right, next ? 1 : 0);
-        };
-        return grid;
+            width = Math.Max(0, width);
+            bool stacked = OverviewColumnCount(width) == 1;
+            double leftWidth = stacked ? width : LeftWidth(width);
+            double rightWidth = stacked ? width : Math.Max(0, width - Gap - leftWidth);
+            left.Measure(ChildConstraint(leftWidth));
+            right.Measure(ChildConstraint(rightWidth));
+            return new Size(width, stacked
+                ? left.DesiredSize.Height + Gap + right.DesiredSize.Height
+                : Math.Max(left.DesiredSize.Height, right.DesiredSize.Height));
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            var left = Children[0];
+            var right = Children[1];
+            double width = Math.Max(0, finalSize.Width);
+            bool stacked = OverviewColumnCount(width) == 1;
+            // При изменении ширины между Measure и Arrange пересчитываем
+            // высоту текста для фактической ширины (Measure кэширует совпадения).
+            MeasureAtWidth(left, right, width);
+            if (stacked)
+            {
+                double leftHeight = left.DesiredSize.Height;
+                left.Arrange(new Rect(0, 0, width, leftHeight));
+                right.Arrange(new Rect(0, leftHeight + Gap, width, right.DesiredSize.Height));
+            }
+            else
+            {
+                double leftWidth = LeftWidth(width);
+                left.Arrange(new Rect(0, 0, leftWidth, finalSize.Height));
+                right.Arrange(new Rect(leftWidth + Gap, 0,
+                    Math.Max(0, width - Gap - leftWidth), finalSize.Height));
+            }
+            return finalSize;
+        }
     }
 
     internal static int OverviewColumnCount(double width) => width < 800 ? 1 : 2;

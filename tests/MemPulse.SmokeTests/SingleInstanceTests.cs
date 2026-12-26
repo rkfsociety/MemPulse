@@ -93,11 +93,42 @@ public sealed class SingleInstanceTests
         // Живой дескриптор сохраняет объект после аварийного завершения потока
         // владельца — следующий владелец получает именно abandoned mutex.
         using var handle = new Mutex(false, PrimaryKey(key), Scope);
-        var abandoned = new Thread(() => handle.WaitOne()) { IsBackground = true };
+        using var acquired = new ManualResetEventSlim();
+        var abandoned = new Thread(() =>
+        {
+            handle.WaitOne();
+            acquired.Set();
+            // Намеренно оставляем mutex принадлежащим завершающемуся потоку.
+        }) { IsBackground = true };
         abandoned.Start();
+        Assert.True(acquired.Wait(TimeSpan.FromSeconds(5)));
         Assert.True(abandoned.Join(TimeSpan.FromSeconds(5)));
-        Assert.Throws<InvalidOperationException>(() =>
-            SingleInstance.TryRun(key, () => throw new InvalidOperationException("Test startup failure"), out _));
+
+        // Join завершает ожидание управляемого потока; наблюдаемое освобождение
+        // объекта ОС может немного отстать. До реального получения mutex запуск
+        // обязан отказать, не исполняя делегат. Не меняем производственный таймаут.
+        var expected = new InvalidOperationException("Test startup failure");
+        int attemptsRan = 0;
+        bool exceptionObserved = SpinWait.SpinUntil(() =>
+        {
+            try
+            {
+                bool started = SingleInstance.TryRun(key, () =>
+                {
+                    attemptsRan++;
+                    throw expected;
+                }, out _);
+                Assert.False(started);
+                Assert.Equal(0, attemptsRan);
+                return false;
+            }
+            catch (InvalidOperationException ex) when (ReferenceEquals(ex, expected))
+            {
+                return true;
+            }
+        }, TimeSpan.FromSeconds(5));
+        Assert.True(exceptionObserved, "Abandoned mutex did not become available within the bounded test interval.");
+        Assert.Equal(1, attemptsRan);
         Assert.True(SingleInstance.TryRun(key, () => 11, out int result));
         Assert.Equal(11, result);
     }

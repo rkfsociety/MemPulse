@@ -20,9 +20,9 @@ internal sealed class MainWindow : Window
     private readonly Button _updateBannerButton = new()
     {
         IsVisible = false,
-        Background = Brush.Parse("#16324A"),
-        Foreground = Brush.Parse("#38BDF8"),
-        BorderBrush = Brush.Parse("#38BDF8"),
+        Background = Brush.Parse("#193A4C"),
+        Foreground = Brush.Parse("#35B8EA"),
+        BorderBrush = Brush.Parse("#35B8EA"),
         BorderThickness = new Thickness(1),
         CornerRadius = new CornerRadius(8),
         Padding = new Thickness(12, 6),
@@ -54,7 +54,7 @@ internal sealed class MainWindow : Window
         MinWidth = 840;
         MinHeight = 600;
         RequestedThemeVariant = ThemeVariant.Dark;
-        Background = Brush.Parse("#0B1118");
+        Background = Brush.Parse("#0D131D");
 
         TryLoadWindowIcon();
 

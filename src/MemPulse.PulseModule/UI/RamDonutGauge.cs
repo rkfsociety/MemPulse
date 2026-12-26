@@ -7,18 +7,19 @@ namespace MemPulse.PulseModule.UI;
 
 internal sealed class RamDonutGauge : Control
 {
-    private double _percent;
+    private double? _percent;
     private string _subtitle = "—";
 
     public RamDonutGauge()
     {
-        Width = 148;
-        Height = 148;
+        Width = 164;
+        Height = 164;
+        HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center;
     }
 
-    public void Update(double percent, string subtitle)
+    public void Update(double? percent, string subtitle)
     {
-        _percent = Math.Clamp(percent, 0, 100);
+        _percent = percent is double value && double.IsFinite(value) ? Math.Clamp(value, 0, 100) : null;
         _subtitle = subtitle;
         InvalidateVisual();
     }
@@ -38,22 +39,22 @@ internal sealed class RamDonutGauge : Control
         var trackPen = new Pen(ModuleTheme.TrackBrush, stroke, lineCap: PenLineCap.Round);
         context.DrawEllipse(null, trackPen, center, radius, radius);
 
-        double sweepAngle = _percent / 100.0 * 359.5;
+        double sweepAngle = (_percent ?? 0) / 100.0 * 359.5;
         if (sweepAngle > 0.5)
         {
-            var color = ModuleTheme.SeverityColor(_percent);
+            var color = ModuleTheme.SeverityColor(_percent!.Value);
             var activePen = new Pen(new SolidColorBrush(color), stroke, lineCap: PenLineCap.Round);
             var geometry = BuildArcGeometry(center, radius, -90, sweepAngle);
             context.DrawGeometry(null, activePen, geometry);
         }
 
-        string pctText = $"{Math.Round(_percent):F0}%";
+        string pctText = _percent is double measured ? $"{Math.Round(measured):F0}%" : "—";
         var pctFormatted = new FormattedText(
             pctText,
             CultureInfo.CurrentUICulture,
             FlowDirection.LeftToRight,
             new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Bold),
-            26,
+            32,
             ModuleTheme.TextPrimary);
 
         context.DrawText(
@@ -65,7 +66,7 @@ internal sealed class RamDonutGauge : Control
             CultureInfo.CurrentUICulture,
             FlowDirection.LeftToRight,
             new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Medium),
-            11,
+            12,
             ModuleTheme.TextMuted);
 
         context.DrawText(

@@ -50,13 +50,13 @@ internal sealed class MemPulseRootView : UserControl
     private readonly Button _quickCleanButton = ModuleTheme.CreatePrimaryButton("Выбрать процесс");
 
     // Overview elements
-    private readonly TextBlock _overviewRamHeadline = new() { FontSize = 20, FontWeight = FontWeight.Bold, Foreground = ModuleTheme.TextPrimary };
-    private readonly TextBlock _overviewRamSubline = ModuleTheme.CreateMutedLabel("—", 12.5);
-    private readonly TextBlock _metricUsed = new() { FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = ModuleTheme.TextPrimary };
-    private readonly TextBlock _metricAvailable = new() { FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = ModuleTheme.SuccessBrush };
-    private readonly TextBlock _metricPageFile = new() { FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = ModuleTheme.TextPrimary };
-    private readonly TextBlock _metricProcessCount = new() { FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = ModuleTheme.TextPrimary };
-    private readonly TextBlock _statusBanner = ModuleTheme.CreateMutedLabel("Готово к работе", 12);
+    private readonly TextBlock _overviewRamHeadline = new() { FontSize = 26, FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap, Foreground = ModuleTheme.TextPrimary };
+    private readonly TextBlock _overviewRamSubline = ModuleTheme.CreateMutedLabel("—", 13);
+    private readonly TextBlock _metricUsed = new() { FontSize = 21, FontWeight = FontWeight.SemiBold, Foreground = ModuleTheme.TextPrimary };
+    private readonly TextBlock _metricAvailable = new() { FontSize = 21, FontWeight = FontWeight.SemiBold, Foreground = ModuleTheme.SuccessBrush };
+    private readonly TextBlock _metricPageFile = new() { FontSize = 21, FontWeight = FontWeight.SemiBold, Foreground = ModuleTheme.TextPrimary };
+    private readonly TextBlock _metricProcessCount = new() { FontSize = 21, FontWeight = FontWeight.SemiBold, Foreground = ModuleTheme.TextPrimary };
+    private readonly TextBlock _statusBanner = ModuleTheme.CreateMutedLabel("Готово к работе", 13);
     private readonly StackPanel _historyRows = new() { Spacing = 6 };
     private readonly StackPanel _topProcessRows = new() { Spacing = 6 };
 
@@ -70,12 +70,12 @@ internal sealed class MemPulseRootView : UserControl
     private readonly TextBlock _pageLabel = ModuleTheme.CreateMutedLabel("1 / 1", 12);
 
     // Settings controls
-    private readonly Slider _refreshSlider = new() { Minimum = 1, Maximum = 10, Value = 2, Width = 220, IsSnapToTickEnabled = true, TickFrequency = 1 };
+    private readonly Slider _refreshSlider = new() { Minimum = 1, Maximum = 10, Value = 2, Width = 190, IsSnapToTickEnabled = true, TickFrequency = 1 };
     private readonly TextBlock _refreshValueLabel = new() { FontWeight = FontWeight.SemiBold, Foreground = ModuleTheme.AccentBrush, VerticalAlignment = VerticalAlignment.Center };
     private readonly ToggleSwitch _autoCleanToggle = new() { OnContent = "Вкл", OffContent = "Выкл" };
-    private readonly Slider _thresholdSlider = new() { Minimum = AutoCleanupPolicy.MinThreshold, Maximum = AutoCleanupPolicy.MaxThreshold, Value = 85, Width = 220, IsSnapToTickEnabled = true, TickFrequency = 1 };
+    private readonly Slider _thresholdSlider = new() { Minimum = AutoCleanupPolicy.MinThreshold, Maximum = AutoCleanupPolicy.MaxThreshold, Value = 85, Width = 190, IsSnapToTickEnabled = true, TickFrequency = 1 };
     private readonly TextBlock _thresholdValueLabel = new() { FontWeight = FontWeight.SemiBold, Foreground = ModuleTheme.AccentBrush, VerticalAlignment = VerticalAlignment.Center };
-    private readonly Slider _cooldownSlider = new() { Minimum = AutoCleanupPolicy.MinCooldownMinutes, Maximum = AutoCleanupPolicy.MaxCooldownMinutes, Value = 15, Width = 220, IsSnapToTickEnabled = true, TickFrequency = 5 };
+    private readonly Slider _cooldownSlider = new() { Minimum = AutoCleanupPolicy.MinCooldownMinutes, Maximum = AutoCleanupPolicy.MaxCooldownMinutes, Value = 15, Width = 190, IsSnapToTickEnabled = true, TickFrequency = 5 };
     private readonly TextBlock _cooldownValueLabel = new() { FontWeight = FontWeight.SemiBold, Foreground = ModuleTheme.AccentBrush, VerticalAlignment = VerticalAlignment.Center };
     private readonly ToggleSwitch _fullscreenToggle = new() { OnContent = "Вкл", OffContent = "Выкл" };
     private readonly TextBox _autoTargetsBox = new() { PlaceholderText = "Например, chrome, Code", Height = 60, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
@@ -132,6 +132,9 @@ internal sealed class MemPulseRootView : UserControl
             RenderProcessesList();
         };
 
+        _prevPageButton.Margin = new Thickness(0, 0, 8, 4);
+        _nextPageButton.Margin = new Thickness(8, 0, 0, 4);
+        _pageLabel.VerticalAlignment = VerticalAlignment.Center;
         _prevPageButton.Click += (_, _) =>
         {
             if (_currentPage > 1)
@@ -192,7 +195,7 @@ internal sealed class MemPulseRootView : UserControl
                 new TextBlock
                 {
                     Text = "MemPulse",
-                    FontSize = 22,
+                    FontSize = 24,
                     FontWeight = FontWeight.Bold,
                     Foreground = ModuleTheme.TextPrimary
                 },
@@ -251,9 +254,9 @@ internal sealed class MemPulseRootView : UserControl
 
         _scrollViewer.Content = new Border
         {
-            MaxWidth = 1200,
+            MaxWidth = 1440,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(20, 16, 20, 22),
+            Padding = new Thickness(20, 16, 20, 24),
             Child = _pageHost
         };
 
@@ -299,46 +302,27 @@ internal sealed class MemPulseRootView : UserControl
 
     private Control BuildOverviewPage()
     {
-        // Top hero card: Donut gauge + details + clean options
+        // Один главный блок: фактическая загрузка RAM, четыре показателя и состояние.
         var gaugeGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*"),
-            ColumnSpacing = 20
+            ColumnSpacing = 24,
+            RowSpacing = 12
         };
         gaugeGrid.Children.Add(_donutGauge);
         Grid.SetColumn(_donutGauge, 0);
 
-        var metricsGrid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,*,*,*"),
-            ColumnSpacing = 12,
-            Margin = new Thickness(0, 12, 0, 0)
-        };
-        AddMetricBox(metricsGrid, 0, "Занято", _metricUsed);
-        AddMetricBox(metricsGrid, 1, "Доступно", _metricAvailable);
-        AddMetricBox(metricsGrid, 2, OperatingSystem.IsLinux() ? "Swap" : "Фиксация (Commit)", _metricPageFile);
-        AddMetricBox(metricsGrid, 3, "Процессов", _metricProcessCount);
-        MakeResponsive(metricsGrid, 4, 520);
-
         var infoStack = new StackPanel
         {
-            Spacing = 6,
+            Spacing = 8,
             VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
+                ModuleTheme.CreateMutedLabel("ОПЕРАТИВНАЯ ПАМЯТЬ", 12),
                 _overviewRamHeadline,
                 _overviewRamSubline,
-                metricsGrid,
-                new Border
-                {
-                    Background = ModuleTheme.PanelBackground,
-                    BorderBrush = ModuleTheme.BorderSubtleBrush,
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(8),
-                    Padding = new Thickness(10, 7),
-                    Margin = new Thickness(0, 8, 0, 0),
-                    Child = _statusBanner
-                }
+                _statusBanner,
+                ModuleTheme.CreateMutedLabel("Для точечной очистки выберите процесс. Сжатие может вызвать повторное чтение страниц.", 13)
             }
         };
         gaugeGrid.Children.Add(infoStack);
@@ -346,7 +330,7 @@ internal sealed class MemPulseRootView : UserControl
         bool compactGauge = false;
         gaugeGrid.SizeChanged += (_, e) =>
         {
-            bool compact = e.NewSize.Width < 600;
+            bool compact = e.NewSize.Width < 520;
             if (compact == compactGauge) return;
             compactGauge = compact;
             gaugeGrid.ColumnDefinitions = new ColumnDefinitions(compact ? "*" : "Auto,*");
@@ -355,92 +339,100 @@ internal sealed class MemPulseRootView : UserControl
             Grid.SetRow(infoStack, compact ? 1 : 0);
         };
 
-        var heroCard = ModuleTheme.CreateCard(gaugeGrid);
+        var metricsGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,*,*,*"),
+            ColumnSpacing = 12,
+            RowSpacing = 12,
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+        AddMetricBox(metricsGrid, 0, "Занято", _metricUsed);
+        AddMetricBox(metricsGrid, 1, "Доступно", _metricAvailable);
+        AddMetricBox(metricsGrid, 2, OperatingSystem.IsLinux() ? "Swap" : "Фиксация (Commit)", _metricPageFile);
+        AddMetricBox(metricsGrid, 3, "Процессов", _metricProcessCount);
+        MakeResponsive(metricsGrid, 4, 760);
 
-        // Chart + Cleanup Options row
+        var heroCard = ModuleTheme.CreateCard(new StackPanel
+        {
+            Spacing = 16,
+            Children = { gaugeGrid, metricsGrid }
+        });
+
         var chartCard = ModuleTheme.CreateCard(new StackPanel
         {
-            Spacing = 10,
+            Spacing = 8,
             Children =
             {
                 ModuleTheme.CreateSectionTitle("Динамика использования ОЗУ"),
+                ModuleTheme.CreateMutedLabel("Последние фактические замеры · справа новее", 12),
                 _historyChart
             }
         });
 
-        var clearHistoryBtn = ModuleTheme.CreateCompactButton("Очистить журнал");
-        clearHistoryBtn.Click += async (_, _) => await _controller.ClearHistoryAsync();
-        Control optionsCard = ModuleTheme.CreateCard(new StackPanel
+        var topProcsCard = ModuleTheme.CreateCard(new StackPanel
         {
-            Spacing = 10,
+            Spacing = 12,
             Children =
             {
-                ModuleTheme.CreateSectionTitle("Точечная очистка"),
-                ModuleTheme.CreateMutedLabel("Выберите процесс на вкладке «Процессы». Сжатие может вызвать повторное чтение страниц.", 12),
-                clearHistoryBtn
+                ModuleTheme.CreateSectionTitle("Топ потребителей памяти"),
+                ModuleTheme.CreateMutedLabel("Физическая память групп процессов", 12),
+                _topProcessRows
             }
         });
 
         var middleGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("1.45*,*"),
-            ColumnSpacing = 14
+            ColumnSpacing = 16,
+            RowSpacing = 16
         };
         middleGrid.Children.Add(chartCard);
         Grid.SetColumn(chartCard, 0);
-        middleGrid.Children.Add(optionsCard);
-        Grid.SetColumn(optionsCard, 1);
-        MakeResponsive(middleGrid, 2, 650);
+        middleGrid.Children.Add(topProcsCard);
+        Grid.SetColumn(topProcsCard, 1);
+        MakeResponsive(middleGrid, 2, 760);
 
-        // Bottom row: Top 5 consumers + History
-        var topProcsCard = ModuleTheme.CreateCard(new StackPanel
-        {
-            Spacing = 10,
-            Children =
-            {
-                ModuleTheme.CreateSectionTitle("Топ потребителей памяти"),
-                _topProcessRows
-            }
-        });
-
+        var clearHistoryBtn = ModuleTheme.CreateCompactButton("Очистить журнал");
+        clearHistoryBtn.Click += async (_, _) => await _controller.ClearHistoryAsync();
         var historyCard = ModuleTheme.CreateCard(new StackPanel
         {
-            Spacing = 10,
+            Spacing = 12,
             Children =
             {
-                ModuleTheme.CreateSectionTitle("Журнал очисток"),
+                new WrapPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Children =
+                    {
+                        new Border
+                        {
+                            Margin = new Thickness(0, 0, 16, 4),
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Child = ModuleTheme.CreateSectionTitle("Журнал очисток")
+                        },
+                        clearHistoryBtn
+                    }
+                },
                 _historyRows
             }
         });
 
-        var bottomGrid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,*"),
-            ColumnSpacing = 14
-        };
-        bottomGrid.Children.Add(topProcsCard);
-        Grid.SetColumn(topProcsCard, 0);
-        bottomGrid.Children.Add(historyCard);
-        Grid.SetColumn(historyCard, 1);
-        MakeResponsive(bottomGrid, 2, 650);
-
         return new StackPanel
         {
-            Spacing = 14,
-            Children = { heroCard, middleGrid, bottomGrid }
+            Spacing = 16,
+            Children = { heroCard, middleGrid, historyCard }
         };
     }
 
     private static void MakeResponsive(Grid grid, int columns, double threshold)
     {
-        bool compact = false;
+        int count = columns;
         grid.SizeChanged += (_, e) =>
         {
-            bool next = e.NewSize.Width < threshold;
-            if (next == compact) return;
-            compact = next;
-            int count = compact ? (columns == 4 ? 2 : 1) : columns;
-            grid.ColumnDefinitions = new ColumnDefinitions(string.Join(",", Enumerable.Repeat("*", count)));
+            int next = ResponsiveColumnCount(e.NewSize.Width, columns, threshold);
+            if (next == count) return;
+            count = next;
+            grid.ColumnDefinitions = new ColumnDefinitions(count == columns && columns == 2 ? "1.45*,*" : string.Join(",", Enumerable.Repeat("*", count)));
             grid.RowDefinitions = new RowDefinitions(string.Join(",", Enumerable.Repeat("Auto", (grid.Children.Count + count - 1) / count)));
             for (int i = 0; i < grid.Children.Count; i++)
             {
@@ -450,6 +442,10 @@ internal sealed class MemPulseRootView : UserControl
         };
     }
 
+    // Узкая колонка в оболочке PCPulse не должна обрезать метрики.
+    internal static int ResponsiveColumnCount(double width, int columns, double threshold) =>
+        width >= threshold ? columns : columns == 4 && width >= 360 ? 2 : 1;
+
     private Control BuildProcessesPage()
     {
         var refreshBtn = ModuleTheme.CreateSecondaryButton("Обновить");
@@ -457,8 +453,9 @@ internal sealed class MemPulseRootView : UserControl
 
         var toolbar = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"),
-            ColumnSpacing = 10
+            ColumnDefinitions = new ColumnDefinitions("*,*,*,Auto"),
+            ColumnSpacing = 12,
+            RowSpacing = 12
         };
         toolbar.Children.Add(_searchBox);
         Grid.SetColumn(_searchBox, 0);
@@ -469,11 +466,26 @@ internal sealed class MemPulseRootView : UserControl
         Grid.SetColumn(_processSummaryLabel, 2);
         toolbar.Children.Add(refreshBtn);
         Grid.SetColumn(refreshBtn, 3);
+        _searchBox.Width = double.NaN;
+        _sortCombo.Width = double.NaN;
+        int toolbarColumns = 4;
+        toolbar.SizeChanged += (_, e) =>
+        {
+            int next = e.NewSize.Width >= 800 ? 4 : e.NewSize.Width >= 420 ? 2 : 1;
+            if (next == toolbarColumns) return;
+            toolbarColumns = next;
+            toolbar.ColumnDefinitions = new ColumnDefinitions(next == 4 ? "*,*,*,Auto" : next == 2 ? "*,*" : "*");
+            toolbar.RowDefinitions = new RowDefinitions(string.Join(",", Enumerable.Repeat("Auto", 4 / next)));
+            for (int i = 0; i < toolbar.Children.Count; i++)
+            {
+                Grid.SetColumn(toolbar.Children[i], i % next);
+                Grid.SetRow(toolbar.Children[i], i / next);
+            }
+        };
 
-        var pager = new StackPanel
+        var pager = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 10,
             HorizontalAlignment = HorizontalAlignment.Right,
             Children = { _prevPageButton, _pageLabel, _nextPageButton }
         };
@@ -493,9 +505,11 @@ internal sealed class MemPulseRootView : UserControl
     private Control BuildSettingsPage()
     {
         var saveWhitelistBtn = ModuleTheme.CreateSecondaryButton("Сохранить список исключений");
+        saveWhitelistBtn.Margin = new Thickness(0, 0, 8, 4);
         saveWhitelistBtn.Click += async (_, _) => await SaveWhitelistAsync();
 
         var resetBtn = ModuleTheme.CreateCompactButton("Сбросить по умолчанию");
+        resetBtn.Margin = new Thickness(0, 0, 0, 4);
         resetBtn.Click += async (_, _) => await _controller.ResetSettingsAsync();
 
         var monitoringCard = ModuleTheme.CreateCard(new StackPanel
@@ -507,10 +521,9 @@ internal sealed class MemPulseRootView : UserControl
                 CreateSettingRow(
                     "Интервал обновления",
                     "Частота опроса памяти и списка процессов.",
-                    new StackPanel
+                    new WrapPanel
                     {
                         Orientation = Orientation.Horizontal,
-                        Spacing = 10,
                         Children = { _refreshSlider, _refreshValueLabel }
                     }),
                 CreateSettingRow(
@@ -539,19 +552,17 @@ internal sealed class MemPulseRootView : UserControl
                 CreateSettingRow(
                     "Порог срабатывания ОЗУ",
                     "Минимальный процент занятой памяти для запуска автоочистки.",
-                    new StackPanel
+                    new WrapPanel
                     {
                         Orientation = Orientation.Horizontal,
-                        Spacing = 10,
                         Children = { _thresholdSlider, _thresholdValueLabel }
                     }),
                 CreateSettingRow(
                     "Пауза между срабатываниями",
                     "Минимальный интервал между автоматическими очистками.",
-                    new StackPanel
+                    new WrapPanel
                     {
                         Orientation = Orientation.Horizontal,
-                        Spacing = 10,
                         Children = { _cooldownSlider, _cooldownValueLabel }
                     })
             }
@@ -565,10 +576,9 @@ internal sealed class MemPulseRootView : UserControl
                 ModuleTheme.CreateSectionTitle("Белый список процессов (исключения)"),
                 ModuleTheme.CreateMutedLabel("Имена процессов через запятую или с новой строки. Эти процессы не сжимаются при очистке Working Sets.", 12),
                 _whitelistBox,
-                new StackPanel
+                new WrapPanel
                 {
                     Orientation = Orientation.Horizontal,
-                    Spacing = 10,
                     Children = { saveWhitelistBtn, resetBtn }
                 }
             }
@@ -654,21 +664,22 @@ internal sealed class MemPulseRootView : UserControl
 
         if (_controller.StandaloneBridge is { } bridge)
         {
-            var buttons = new StackPanel
+            var buttons = new WrapPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = 10,
                 Margin = new Thickness(0, 4, 0, 0)
             };
 
             if (bridge.SupportsSelfUpdate)
             {
                 var checkUpdatesBtn = ModuleTheme.CreatePrimaryButton("Проверить обновления");
+                checkUpdatesBtn.Margin = new Thickness(0, 0, 8, 4);
                 ActionFeedback.Bind(checkUpdatesBtn, "Проверяю обновления…", () => bridge.CheckForUpdatesAsync(), _statusBanner);
                 buttons.Children.Add(checkUpdatesBtn);
             }
 
             var logsBtn = ModuleTheme.CreateSecondaryButton("Открыть папку логов");
+            logsBtn.Margin = new Thickness(0, 0, 0, 4);
             logsBtn.Click += async (_, _) => await bridge.OpenLogsDirectoryAsync();
             buttons.Children.Add(logsBtn);
 
@@ -845,14 +856,16 @@ internal sealed class MemPulseRootView : UserControl
 
         if (mem.Total > 0)
         {
-            _headerStatusBadge.Text = $"ОЗУ: {mem.UsedPercent:F0}% · {Format.Bytes(mem.Used)} / {Format.Bytes(mem.Total)}";
+            _headerStatusBadge.Text = $"ОЗУ: {mem.UsedPercent:F0}%";
             _headerStatusBadge.Foreground = ModuleTheme.SeverityBrush(mem.UsedPercent);
-            _donutGauge.Update(mem.UsedPercent, $"{Format.Bytes(mem.Used)} из {Format.Bytes(mem.Total)}");
+            _donutGauge.Update(mem.UsedPercent, "занято");
 
-            _overviewRamHeadline.Text = $"Занято {Format.Bytes(mem.Used)} из {Format.Bytes(mem.Total)} ({mem.UsedPercent:F1}%)";
-            _overviewRamSubline.Text = $"Доступно {Format.Bytes(mem.Available)} · пик истории {(_controller.RamHistorySamples.Count > 0 ? _controller.RamHistorySamples.Max() : mem.UsedPercent):F0}%";
+            _overviewRamHeadline.Text = $"{Format.Bytes(mem.Total)} всего";
+            var samples = _controller.RamHistorySamples;
+            _overviewRamSubline.Text = samples.Count > 0 ? $"Пик последних замеров: {samples.Max():F0}%" : "История замеров пока отсутствует";
             _metricUsed.Text = Format.Bytes(mem.Used);
             _metricAvailable.Text = Format.Bytes(mem.Available);
+            _metricAvailable.Foreground = ModuleTheme.SuccessBrush;
             if (OperatingSystem.IsLinux())
             {
                 _metricPageFile.Text = mem.SwapTotal > 0
@@ -863,21 +876,27 @@ internal sealed class MemPulseRootView : UserControl
             {
                 _metricPageFile.Text = mem.CommitLimit > 0
                     ? $"{Format.Bytes(mem.Committed)} / {Format.Bytes(mem.CommitLimit)}"
-                    : "Откл. / 0 Б";
+                    : "—";
             }
         }
         else
         {
-            _headerStatusBadge.Text = "Замер памяти...";
-            _donutGauge.Update(0, "Ожидание");
-            _overviewRamHeadline.Text = "Загрузка данных памяти...";
+            _headerStatusBadge.Text = "Нет замера ОЗУ";
+            _headerStatusBadge.Foreground = ModuleTheme.TextMuted;
+            _donutGauge.Update(null, "нет замера");
+            _overviewRamHeadline.Text = "Нет данных о памяти";
+            _overviewRamSubline.Text = "Ожидание фактического замера";
+            _metricUsed.Text = "—";
+            _metricAvailable.Text = "—";
+            _metricAvailable.Foreground = ModuleTheme.TextMuted;
+            _metricPageFile.Text = "—";
         }
 
         int totalProcessCount = groups.Sum(g => g.Count);
-        _metricProcessCount.Text = $"{totalProcessCount} ({groups.Count} групп)";
+        _metricProcessCount.Text = groups.Count > 0 ? $"{totalProcessCount} ({groups.Count} групп)" : "—";
         _statusBanner.Text = _controller.StatusBannerText;
 
-        _historyChart.Update(_controller.RamHistorySamples, mem.UsedPercent);
+        _historyChart.Update(_controller.RamHistorySamples, mem.Total > 0 ? mem.UsedPercent : null);
         if (!ReferenceEquals(_renderedGroups, groups))
         {
             _renderedGroups = groups;
@@ -909,7 +928,7 @@ internal sealed class MemPulseRootView : UserControl
                 Minimum = 0,
                 Maximum = 100,
                 Value = group.RelativeLoad,
-                Height = 5,
+                Height = 7,
                 Foreground = ModuleTheme.AccentBrush,
                 Background = ModuleTheme.TrackBrush
             };
@@ -927,7 +946,8 @@ internal sealed class MemPulseRootView : UserControl
             var nameText = new TextBlock
             {
                 Text = group.DisplayName,
-                FontSize = 13,
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 14,
                 FontWeight = FontWeight.Medium,
                 Foreground = ModuleTheme.TextPrimary,
                 VerticalAlignment = VerticalAlignment.Center
@@ -980,7 +1000,8 @@ internal sealed class MemPulseRootView : UserControl
                     new TextBlock
                     {
                         Text = $"{entry.Timestamp.LocalDateTime:dd.MM HH:mm:ss} · {entry.Reason}",
-                        FontSize = 12.5,
+                        TextWrapping = TextWrapping.Wrap,
+                        FontSize = 13,
                         FontWeight = FontWeight.Medium,
                         Foreground = ModuleTheme.TextPrimary
                     },
@@ -993,13 +1014,25 @@ internal sealed class MemPulseRootView : UserControl
             var freed = new TextBlock
             {
                 Text = $"Δ ОЗУ {entry.FreedText}",
-                FontSize = 12.5,
+                FontSize = 13,
+                TextWrapping = TextWrapping.Wrap,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = badgeBrush,
                 VerticalAlignment = VerticalAlignment.Center
             };
             grid.Children.Add(freed);
             Grid.SetColumn(freed, 1);
+            bool compactHistory = false;
+            grid.SizeChanged += (_, e) =>
+            {
+                bool next = e.NewSize.Width < 440;
+                if (next == compactHistory) return;
+                compactHistory = next;
+                grid.ColumnDefinitions = new ColumnDefinitions(next ? "*" : "*,Auto");
+                grid.RowDefinitions = new RowDefinitions(next ? "Auto,Auto" : "Auto");
+                Grid.SetColumn(freed, next ? 0 : 1);
+                Grid.SetRow(freed, next ? 1 : 0);
+            };
 
             _historyRows.Children.Add(new Border
             {
@@ -1057,8 +1090,9 @@ internal sealed class MemPulseRootView : UserControl
 
         var row = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto"),
-            ColumnSpacing = 10
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
+            ColumnSpacing = 12,
+            RowSpacing = 8
         };
 
         var icon = CreateGroupIconControl(group, 28);
@@ -1074,7 +1108,8 @@ internal sealed class MemPulseRootView : UserControl
                 new TextBlock
                 {
                     Text = isExcluded ? $"{group.DisplayName}  [в исключениях]" : group.DisplayName,
-                    FontSize = 13.5,
+                    FontSize = 14,
+                    TextWrapping = TextWrapping.Wrap,
                     FontWeight = FontWeight.SemiBold,
                     Foreground = isExcluded ? ModuleTheme.SuccessBrush : ModuleTheme.TextPrimary
                 },
@@ -1107,15 +1142,34 @@ internal sealed class MemPulseRootView : UserControl
 
         var whitelistBtn = ModuleTheme.CreateCompactButton(isExcluded ? "Убрать из искл." : "В исключения");
         whitelistBtn.Click += async (_, _) => await _controller.ToggleProcessExclusionAsync(group.Name);
-        row.Children.Add(whitelistBtn);
-        Grid.SetColumn(whitelistBtn, 3);
+        whitelistBtn.Margin = new Thickness(0, 0, 6, 4);
 
         var trimTarget = group.Members[0];
         var trimBtn = ModuleTheme.CreateCompactButton("Сжать RAM");
         trimBtn.IsEnabled = !_controller.IsCleaning;
         ActionFeedback.Bind(trimBtn, "Очищаю…", () => _controller.TrimProcessAsync(trimTarget), _statusBanner);
-        row.Children.Add(trimBtn);
-        Grid.SetColumn(trimBtn, 4);
+        trimBtn.Margin = new Thickness(0, 0, 0, 4);
+        var actions = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Children = { whitelistBtn, trimBtn }
+        };
+        row.Children.Add(actions);
+        Grid.SetColumn(actions, 3);
+        bool compactRow = false;
+        row.SizeChanged += (_, e) =>
+        {
+            bool next = e.NewSize.Width < 680;
+            if (next == compactRow) return;
+            compactRow = next;
+            row.ColumnDefinitions = new ColumnDefinitions(next ? "Auto,*" : "Auto,*,Auto,Auto");
+            row.RowDefinitions = new RowDefinitions(next ? "Auto,Auto,Auto" : "Auto");
+            Grid.SetColumn(memStack, next ? 1 : 2);
+            Grid.SetRow(memStack, next ? 1 : 0);
+            memStack.HorizontalAlignment = next ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            Grid.SetColumn(actions, next ? 1 : 3);
+            Grid.SetRow(actions, next ? 2 : 0);
+        };
 
         var cardStack = new StackPanel { Spacing = 8 };
         cardStack.Children.Add(row);
@@ -1139,14 +1193,16 @@ internal sealed class MemPulseRootView : UserControl
                 {
                     var memberGrid = new Grid
                     {
-                        ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
-                        ColumnSpacing = 10
+                        ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+                        ColumnSpacing = 10,
+                        RowSpacing = 6
                     };
                     memberGrid.Children.Add(ModuleTheme.CreateMutedLabel($"PID {member.Pid}", 12));
 
                     var memberMem = new TextBlock
                     {
                         Text = $"{Format.Bytes(member.WorkingBytes)} · {(OperatingSystem.IsLinux() ? "VmData" : "Private Bytes")} {Format.Bytes(member.PrivateBytes)}",
+                        TextWrapping = TextWrapping.Wrap,
                         FontSize = 12,
                         Foreground = ModuleTheme.TextSecondary,
                         VerticalAlignment = VerticalAlignment.Center
@@ -1159,6 +1215,19 @@ internal sealed class MemPulseRootView : UserControl
                     ActionFeedback.Bind(memberTrim, "Очищаю…", () => _controller.TrimProcessAsync(member), _statusBanner);
                     memberGrid.Children.Add(memberTrim);
                     Grid.SetColumn(memberTrim, 2);
+                    bool compactMember = false;
+                    memberGrid.SizeChanged += (_, e) =>
+                    {
+                        bool next = e.NewSize.Width < 450;
+                        if (next == compactMember) return;
+                        compactMember = next;
+                        memberGrid.ColumnDefinitions = new ColumnDefinitions(next ? "*,Auto" : "Auto,*,Auto");
+                        memberGrid.RowDefinitions = new RowDefinitions(next ? "Auto,Auto" : "Auto");
+                        Grid.SetColumn(memberTrim, next ? 1 : 2);
+                        Grid.SetRow(memberMem, next ? 1 : 0);
+                        Grid.SetColumn(memberMem, next ? 0 : 1);
+                        Grid.SetColumnSpan(memberMem, next ? 2 : 1);
+                    };
 
                     membersPanel.Children.Add(memberGrid);
                 }
@@ -1224,7 +1293,8 @@ internal sealed class MemPulseRootView : UserControl
         var grid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            ColumnSpacing = 16
+            ColumnSpacing = 16,
+            RowSpacing = 8
         };
 
         var labels = new StackPanel
@@ -1233,7 +1303,7 @@ internal sealed class MemPulseRootView : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                new TextBlock { Text = title, FontSize = 13.5, FontWeight = FontWeight.Medium, Foreground = ModuleTheme.TextPrimary },
+                new TextBlock { Text = title, FontSize = 14, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeight.Medium, Foreground = ModuleTheme.TextPrimary },
                 ModuleTheme.CreateMutedLabel(description, 12)
             }
         };
@@ -1243,6 +1313,17 @@ internal sealed class MemPulseRootView : UserControl
         editor.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(editor);
         Grid.SetColumn(editor, 1);
+        bool compact = false;
+        grid.SizeChanged += (_, e) =>
+        {
+            bool next = e.NewSize.Width < 580;
+            if (next == compact) return;
+            compact = next;
+            grid.ColumnDefinitions = new ColumnDefinitions(next ? "*" : "*,Auto");
+            grid.RowDefinitions = new RowDefinitions(next ? "Auto,Auto" : "Auto");
+            Grid.SetColumn(editor, next ? 0 : 1);
+            Grid.SetRow(editor, next ? 1 : 0);
+        };
 
         return new Border
         {
@@ -1257,6 +1338,7 @@ internal sealed class MemPulseRootView : UserControl
 
     private static void AddMetricBox(Grid grid, int col, string label, TextBlock valueControl)
     {
+        valueControl.TextWrapping = TextWrapping.Wrap;
         var box = new Border
         {
             Background = ModuleTheme.PanelBackground,
@@ -1269,7 +1351,7 @@ internal sealed class MemPulseRootView : UserControl
                 Spacing = 2,
                 Children =
                 {
-                    ModuleTheme.CreateMutedLabel(label, 11),
+                    ModuleTheme.CreateMutedLabel(label, 13),
                     valueControl
                 }
             }

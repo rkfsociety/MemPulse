@@ -27,6 +27,20 @@ public sealed class ModuleAndSecurityTests
         throw new DirectoryNotFoundException("Не найден корень репозитория MemPulse.");
     }
 
+    [Theory]
+    [InlineData(1200, 4, 760, 4)]
+    [InlineData(760, 4, 760, 4)]
+    [InlineData(759, 4, 760, 2)]
+    [InlineData(360, 4, 760, 2)]
+    [InlineData(359, 4, 760, 1)]
+    [InlineData(300, 4, 760, 1)]
+    [InlineData(760, 2, 760, 2)]
+    [InlineData(759, 2, 760, 1)]
+    public void OverviewLayout_UsesMeasuredContentWidth(double width, int columns, double threshold, int expected)
+    {
+        Assert.Equal(expected, MemPulse.PulseModule.UI.MemPulseRootView.ResponsiveColumnCount(width, columns, threshold));
+    }
+
     [Fact]
     public void ModuleManifest_IsValid_AndMatchesBuildVersionAndDescriptor()
     {

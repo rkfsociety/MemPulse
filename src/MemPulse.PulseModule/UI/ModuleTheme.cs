@@ -7,21 +7,21 @@ namespace MemPulse.PulseModule.UI;
 
 internal static class ModuleTheme
 {
-    public static readonly IBrush SurfaceBackground = Brush.Parse("#0A1017");
-    public static readonly IBrush PanelBackground = Brush.Parse("#0E1823");
-    public static readonly IBrush CardBackground = Brush.Parse("#C8152533");
-    public static readonly IBrush CardAltBackground = Brush.Parse("#D51B2B3B");
-    public static readonly IBrush BorderBrush = Brush.Parse("#3A354A5D");
-    public static readonly IBrush BorderSubtleBrush = Brush.Parse("#1D2B3C");
-    public static readonly IBrush AccentBrush = Brush.Parse("#38BDF8");
-    public static readonly IBrush AccentSoftBrush = Brush.Parse("#26345169");
-    public static readonly IBrush SuccessBrush = Brush.Parse("#34D399");
-    public static readonly IBrush WarningBrush = Brush.Parse("#FBBF24");
-    public static readonly IBrush DangerBrush = Brush.Parse("#F87171");
+    public static readonly IBrush SurfaceBackground = Brush.Parse("#0D131D");
+    public static readonly IBrush PanelBackground = Brush.Parse("#121B27");
+    public static readonly IBrush CardBackground = Brush.Parse("#182231");
+    public static readonly IBrush CardAltBackground = Brush.Parse("#1E2C3D");
+    public static readonly IBrush BorderBrush = Brush.Parse("#28384A");
+    public static readonly IBrush BorderSubtleBrush = Brush.Parse("#28384A");
+    public static readonly IBrush AccentBrush = Brush.Parse("#35B8EA");
+    public static readonly IBrush AccentSoftBrush = Brush.Parse("#193A4C");
+    public static readonly IBrush SuccessBrush = Brush.Parse("#39D4B3");
+    public static readonly IBrush WarningBrush = Brush.Parse("#F3B75B");
+    public static readonly IBrush DangerBrush = Brush.Parse("#F36E78");
     public static readonly IBrush TextPrimary = Brush.Parse("#F1F5F9");
-    public static readonly IBrush TextSecondary = Brush.Parse("#CBD5E1");
-    public static readonly IBrush TextMuted = Brush.Parse("#94A3B8");
-    public static readonly IBrush TrackBrush = Brush.Parse("#1E2C3E");
+    public static readonly IBrush TextSecondary = Brush.Parse("#D7DFEA");
+    public static readonly IBrush TextMuted = Brush.Parse("#9BAABD");
+    public static readonly IBrush TrackBrush = Brush.Parse("#28384A");
 
     public static IBrush SeverityBrush(double usedPercent) =>
         usedPercent switch
@@ -34,9 +34,9 @@ internal static class ModuleTheme
     public static Color SeverityColor(double usedPercent) =>
         usedPercent switch
         {
-            >= 88 => Color.Parse("#F87171"),
-            >= 72 => Color.Parse("#FBBF24"),
-            _ => Color.Parse("#38BDF8")
+            >= 88 => Color.Parse("#F36E78"),
+            >= 72 => Color.Parse("#F3B75B"),
+            _ => Color.Parse("#35B8EA")
         };
 
     public static Border CreateCard(Control child, Thickness? padding = null, IBrush? background = null) =>
@@ -58,7 +58,8 @@ internal static class ModuleTheme
             Foreground = Brush.Parse("#08111B"),
             FontWeight = FontWeight.SemiBold,
             Padding = new Thickness(16, 9),
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(10),
+            FontSize = 13,
             HorizontalAlignment = HorizontalAlignment.Left
         };
 
@@ -84,20 +85,21 @@ internal static class ModuleTheme
             BorderBrush = BorderBrush,
             BorderThickness = new Thickness(1),
             Padding = new Thickness(10, 5),
-            CornerRadius = new CornerRadius(7),
-            FontSize = 12
+            CornerRadius = new CornerRadius(10),
+            FontSize = 13
         };
 
     public static TextBlock CreateSectionTitle(string text) =>
         new()
         {
             Text = text,
-            FontSize = 14,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 16,
             FontWeight = FontWeight.SemiBold,
             Foreground = TextPrimary
         };
 
-    public static TextBlock CreateMutedLabel(string text, double fontSize = 12) =>
+    public static TextBlock CreateMutedLabel(string text, double fontSize = 13) =>
         new()
         {
             Text = text,

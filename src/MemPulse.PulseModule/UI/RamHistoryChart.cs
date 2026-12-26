@@ -8,17 +8,17 @@ namespace MemPulse.PulseModule.UI;
 internal sealed class RamHistoryChart : Control
 {
     private double[] _samples = [];
-    private double _currentPercent;
+    private double? _currentPercent;
 
     public RamHistoryChart()
     {
-        MinHeight = 148;
+        MinHeight = 184;
     }
 
-    public void Update(IReadOnlyList<double> samples, double currentPercent)
+    public void Update(IReadOnlyList<double> samples, double? currentPercent)
     {
-        _samples = [.. samples];
-        _currentPercent = Math.Clamp(currentPercent, 0, 100);
+        _samples = samples.Where(double.IsFinite).Select(x => Math.Clamp(x, 0, 100)).ToArray();
+        _currentPercent = currentPercent is double measured && double.IsFinite(measured) ? Math.Clamp(measured, 0, 100) : null;
         InvalidateVisual();
     }
 
@@ -31,8 +31,8 @@ internal sealed class RamHistoryChart : Control
         if (width < 40 || height < 40)
             return;
 
-        const double leftPad = 36;
-        const double rightPad = 8;
+        const double leftPad = 42;
+        const double rightPad = 10;
         const double topPad = 10;
         const double bottomPad = 18;
 
@@ -52,15 +52,20 @@ internal sealed class RamHistoryChart : Control
                 CultureInfo.CurrentUICulture,
                 FlowDirection.LeftToRight,
                 labelTypeface,
-                10.5,
+                12,
                 ModuleTheme.TextMuted);
             context.DrawText(label, new Point(0, Math.Clamp(y - label.Height / 2.0, 0, height - label.Height)));
         }
 
         if (_samples.Length == 0)
+        {
+            var emptyLabel = new FormattedText("Нет замеров", CultureInfo.CurrentUICulture,
+                FlowDirection.LeftToRight, labelTypeface, 13, ModuleTheme.TextMuted);
+            context.DrawText(emptyLabel, new Point(Math.Max(leftPad, (width - emptyLabel.Width) / 2), (height - emptyLabel.Height) / 2));
             return;
+        }
 
-        var accent = ModuleTheme.SeverityColor(_currentPercent);
+        var accent = ModuleTheme.SeverityColor(_currentPercent ?? _samples[^1]);
         var linePen = new Pen(new SolidColorBrush(accent), 2.2, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
         var fillBrush = new LinearGradientBrush
         {
@@ -68,7 +73,7 @@ internal sealed class RamHistoryChart : Control
             EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
             GradientStops =
             [
-                new GradientStop(Color.FromArgb(95, accent.R, accent.G, accent.B), 0),
+                new GradientStop(Color.FromArgb(65, accent.R, accent.G, accent.B), 0),
                 new GradientStop(Color.FromArgb(8, accent.R, accent.G, accent.B), 1)
             ]
         };

@@ -110,12 +110,18 @@ internal sealed class StandaloneDialogService : IPulseDialogService
                                 Foreground = Brush.Parse("#F1F5F9"),
                                 TextWrapping = TextWrapping.Wrap
                             },
-                            new TextBlock
+                            new ScrollViewer
                             {
-                                Text = message,
-                                FontSize = 13.5,
-                                Foreground = Brush.Parse("#CBD5E1"),
-                                TextWrapping = TextWrapping.Wrap
+                                MaxHeight = 340,
+                                VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+                                HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                                Content = new TextBlock
+                                {
+                                    Text = message,
+                                    FontSize = 13.5,
+                                    Foreground = Brush.Parse("#CBD5E1"),
+                                    TextWrapping = TextWrapping.Wrap
+                                }
                             },
                             buttons
                         }

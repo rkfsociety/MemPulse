@@ -70,10 +70,14 @@ internal sealed class MainWindow : Window
             Spacing = 8,
             Children = { _releaseButton, _updateBannerButton }
         };
-        _releaseButton.Click += (_, _) =>
+        _releaseButton.Click += async (_, _) =>
         {
             var uri = _pendingWindowsUpdate?.ReleaseUrl ?? _pendingLinuxUpdate?.ReleaseUrl;
-            if (uri is not null && uri.Scheme == "https" && uri.Host == "github.com") OpenUrl(uri.AbsoluteUri);
+            if (_dialogService is null || uri is null || uri.Scheme != "https" || uri.Host != "github.com") return;
+            var notes = _pendingWindowsUpdate?.Notes ?? _pendingLinuxUpdate?.Notes;
+            bool open = await _dialogService.ConfirmAsync(
+                "Список изменений", ReleaseNotes.ForDisplay(notes), "На GitHub", "Закрыть");
+            if (open) OpenUrl(uri.AbsoluteUri);
         };
         contentGrid.Children.Add(updateActions);
         Grid.SetRow(updateActions, 0);
@@ -392,7 +396,8 @@ internal sealed class MainWindow : Window
         {
             bool ok = await _dialogService.ConfirmAsync(
                 $"Установить обновление v{winUpdate.Version.ToString(3)}?",
-                "Будет загружен пакет MemPulse с проверкой SHA-256. Текущая версия сохранится до подтверждения запуска.",
+                "Будет загружен пакет MemPulse с проверкой SHA-256. Текущая версия сохранится до подтверждения запуска.\n\n" +
+                    ReleaseNotes.ForDisplay(winUpdate.Notes),
                 "Установить",
                 "Позже");
 
@@ -449,7 +454,7 @@ internal sealed class MainWindow : Window
         {
             bool open = await _dialogService.ConfirmAsync(
                 $"Доступен релиз {linuxRelease.Tag}",
-                $"Открыть страницу релиза на GitHub?\n{linuxRelease.ReleaseUrl}",
+                ReleaseNotes.ForDisplay(linuxRelease.Notes) + $"\n\nОткрыть страницу релиза на GitHub?\n{linuxRelease.ReleaseUrl}",
                 "Открыть",
                 "Закрыть");
 

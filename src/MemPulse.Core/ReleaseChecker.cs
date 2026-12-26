@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 
 namespace MemPulse.Core;
 
-public sealed record ReleaseInfo(Version Version, string Tag, Uri ReleaseUrl, Uri? AssetUrl, string? AssetName);
+public sealed record ReleaseInfo(Version Version, string Tag, Uri ReleaseUrl, Uri? AssetUrl, string? AssetName, string? Notes = null);
 
 /// <summary>Cross-platform GitHub Releases API checker for MemPulse.</summary>
 public static class ReleaseChecker
@@ -74,11 +74,7 @@ public static class ReleaseChecker
             return null;
 
         string tag = tagEl.GetString()!;
-        var releaseUrl = root.TryGetProperty("html_url", out var htmlEl) &&
-                         Uri.TryCreate(htmlEl.GetString(), UriKind.Absolute, out var parsedHtml) &&
-                         parsedHtml.Scheme == Uri.UriSchemeHttps
-            ? parsedHtml
-            : new Uri($"https://github.com/rkfsociety/MemPulse/releases/tag/{tag}");
+        var releaseUrl = new Uri($"https://github.com/rkfsociety/MemPulse/releases/tag/{tag}");
 
         Uri? assetUrl = null;
         string? matchedName = null;
@@ -113,7 +109,7 @@ public static class ReleaseChecker
             }
         }
 
-        return new ReleaseInfo(version, tag, releaseUrl, assetUrl, matchedName);
+        return new ReleaseInfo(version, tag, releaseUrl, assetUrl, matchedName, ReleaseNotes.ReadBody(root));
     }
 
     public static async Task<ReleaseInfo?> CheckLatestLinuxAsync(CancellationToken cancellationToken = default)

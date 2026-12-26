@@ -80,6 +80,8 @@ jobs:
             }
           }
 
+          & ./scripts/validate-release-notes.ps1 -Product MemPulse -Version $version -SelfTest
+
           $tag = "v$version"
           $alreadyTagged = @(git tag --list $tag)
           if ($alreadyTagged.Count -gt 0) {
@@ -260,10 +262,51 @@ jobs:
           APP_VERSION: ${{ needs.check-version.outputs.version }}
         run: |
           set -euo pipefail
+          NOTES_FILE="release-notes/$APP_VERSION.md"
           gh release create "$TAG" \
             release-bundle/* \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "MemPulse $APP_VERSION" \
-            --generate-notes \
+            --notes-file "$NOTES_FILE" \
             --latest
+
+      - name: Verify published release notes and artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.MEMPULSE_RELEASE_TOKEN || github.token }}
+          TAG: ${{ needs.check-version.outputs.tag }}
+          APP_VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > published-release.json
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          release = json.loads(pathlib.Path("published-release.json").read_text(encoding="utf-8"))
+          tag = os.environ["TAG"]
+          notes = pathlib.Path("release-notes", os.environ["APP_VERSION"] + ".md").read_text(encoding="utf-8")
+          def normalized(text):
+              return text.replace("\r\n", "\n").rstrip("\n")
+          if release["tag_name"] != tag or release["draft"] or release["prerelease"]:
+              raise SystemExit("Published release identity mismatch")
+          if normalized(release.get("body") or "") != normalized(notes):
+              raise SystemExit("Published notes differ from the committed description")
+          bundle = {p.name: p for p in pathlib.Path("release-bundle").iterdir() if p.is_file()}
+          assets = release["assets"]
+          if len(assets) != len(bundle) or {a["name"] for a in assets} != set(bundle):
+              raise SystemExit("Published asset set mismatch")
+          for asset in assets:
+              path = bundle[asset["name"]]
+              with path.open("rb") as stream:
+                  digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+              if (asset["state"] != "uploaded" or asset["size"] != path.stat().st_size
+                      or asset["size"] <= 0 or asset.get("digest") != digest):
+                  raise SystemExit("Published asset verification failed: " + asset["name"])
+          print(f"Verified notes and {len(assets)} published assets for {tag}")
+          PY
+          tag_refs="$(git ls-remote --exit-code origin "refs/tags/$TAG" "refs/tags/$TAG^{}")"
+          resolved="$(printf '%s\n' "$tag_refs" | awk '/\^\{\}$/ { print $1 }')"
+          if [[ -z "$resolved" ]]; then
+            resolved="$(printf '%s\n' "$tag_refs" | awk '{ print $1 }')"
+          fi
+          [[ "$resolved" == "$GITHUB_SHA" ]]

@@ -10,6 +10,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Validate release notes for current version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = ([xml](Get-Content 'src/Directory.Build.props' -Raw)).Project.PropertyGroup.Version.Trim()
+          ./scripts/validate-release-notes.ps1 -Product MemPulse -Version $version -SelfTest
       - name: Verify Windows PowerShell updater compatibility
         shell: powershell
         run: ./scripts/test-installed-updater-compat.ps1

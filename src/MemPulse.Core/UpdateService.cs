@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 
 namespace MemPulse.Core;
 
-public sealed record AvailableUpdate(Version Version, string Tag, Uri InstallerUrl, byte[] Sha256, Uri ReleaseUrl);
+public sealed record AvailableUpdate(Version Version, string Tag, Uri InstallerUrl, byte[] Sha256, Uri ReleaseUrl, string? Notes = null);
 
 public sealed class UpdateService
 {
@@ -201,7 +201,8 @@ public sealed class UpdateService
             tag!,
             installerUrl,
             sha256,
-            new Uri($"https://github.com/rkfsociety/MemPulse/releases/tag/{tag}"));
+            new Uri($"https://github.com/rkfsociety/MemPulse/releases/tag/{tag}"),
+            ReleaseNotes.ReadBody(root));
     }
 
     private static async Task<byte[]> ResolveFallbackSha256Async(

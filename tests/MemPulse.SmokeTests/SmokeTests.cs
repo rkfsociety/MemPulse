@@ -1,4 +1,5 @@
 using System.Collections.Specialized;
+using System.Text.Json;
 using MemPulse.Core;
 using Xunit;
 
@@ -280,12 +281,60 @@ public sealed class SmokeTests
     }
 
     [Fact]
+    public void ReleaseNotes_PreservesActualBodyAndFormatsOnlyHeadingAndListMarkers()
+    {
+        const string body = "# MemPulse 9.9.9\n\n## Что нового\n- Показано описание обновления.";
+        using var release = JsonDocument.Parse(JsonSerializer.Serialize(new { body }));
+        Assert.Equal(body, ReleaseNotes.ReadBody(release.RootElement));
+        Assert.Equal("MemPulse 9.9.9\n\nЧто нового\n• Показано описание обновления.",
+            ReleaseNotes.ForDisplay(ReleaseNotes.ReadBody(release.RootElement)));
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"body\":null}")]
+    [InlineData("{\"body\":42}")]
+    [InlineData("{\"body\":\" \"}")]
+    [InlineData("[]")]
+    public void ReleaseNotes_MissingOrInvalidBodyHasHonestFallback(string json)
+    {
+        using var release = JsonDocument.Parse(json);
+        Assert.Null(ReleaseNotes.ReadBody(release.RootElement));
+        Assert.Equal(ReleaseNotes.Unavailable, ReleaseNotes.ForDisplay(null));
+    }
+
+    [Fact]
+    public void ReleaseNotes_Utf8ByteBoundDoesNotTruncateAcceptedText()
+    {
+        var allowed = new string('я', ReleaseNotes.MaxUtf8Bytes / 2);
+        var oversized = allowed + "я";
+        using var ok = JsonDocument.Parse(JsonSerializer.Serialize(new { body = allowed }));
+        using var bad = JsonDocument.Parse(JsonSerializer.Serialize(new { body = oversized }));
+        Assert.Equal(allowed, ReleaseNotes.ReadBody(ok.RootElement));
+        Assert.Equal(allowed, ReleaseNotes.ForDisplay(allowed));
+        Assert.Null(ReleaseNotes.ReadBody(bad.RootElement));
+        Assert.Equal(ReleaseNotes.Unavailable, ReleaseNotes.ForDisplay(oversized));
+    }
+
+    [Theory]
+    [InlineData("Скрытый\u202E текст")]
+    [InlineData("Управляющий\u0001символ")]
+    [InlineData("Табуляция\tздесь")]
+    public void ReleaseNotes_RejectsUnsafeControlCharacters(string body)
+    {
+        using var release = JsonDocument.Parse(JsonSerializer.Serialize(new { body }));
+        Assert.Null(ReleaseNotes.ReadBody(release.RootElement));
+        Assert.Equal(ReleaseNotes.Unavailable, ReleaseNotes.ForDisplay(body));
+    }
+
+    [Fact]
     public void ReleaseChecker_ParsesLinuxTarballFromReleaseJson()
     {
         const string json = """
         {
           "tag_name": "v9.9.9",
-          "html_url": "https://github.com/rkfsociety/MemPulse/releases/tag/v9.9.9",
+          "html_url": "https://example.invalid/elsewhere",
+          "body": "# MemPulse 9.9.9\n\n## Что нового\n- Пункт описания.",
           "assets": [
             {
               "name": "MemPulse-linux-x64.tar.gz",
@@ -299,6 +348,8 @@ public sealed class SmokeTests
         Assert.NotNull(info);
         Assert.Equal(new Version(9, 9, 9), info!.Version);
         Assert.Equal("MemPulse-linux-x64.tar.gz", info.AssetName);
+        Assert.Equal("# MemPulse 9.9.9\n\n## Что нового\n- Пункт описания.", info.Notes);
+        Assert.Equal("https://github.com/rkfsociety/MemPulse/releases/tag/v9.9.9", info.ReleaseUrl.AbsoluteUri);
         Assert.Null(ReleaseChecker.ParseLatestLinuxRelease(json, new Version(9, 9, 9), "MemPulse-linux-x64.tar.gz"));
     }
 }

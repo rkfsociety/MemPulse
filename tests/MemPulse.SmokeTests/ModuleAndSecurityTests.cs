@@ -41,6 +41,35 @@ public sealed class ModuleAndSecurityTests
         Assert.Equal(expected, MemPulse.PulseModule.UI.MemPulseRootView.ResponsiveColumnCount(width, columns, threshold));
     }
 
+    [Theory]
+    [InlineData(640, 1)]
+    [InlineData(799, 1)]
+    [InlineData(800, 2)]
+    [InlineData(1024, 2)]
+    [InlineData(1440, 2)]
+    public void OverviewPairs_StackAtNarrowContentWidth(double width, int expected)
+    {
+        Assert.Equal(expected, MemPulse.PulseModule.UI.MemPulseRootView.OverviewColumnCount(width));
+    }
+
+    [Theory]
+    [InlineData(0UL, 100UL, 0d)]
+    [InlineData(30UL, 100UL, 30d)]
+    [InlineData(100UL, 100UL, 100d)]
+    public void Composition_UsesActualRatio(ulong used, ulong total, double expected)
+    {
+        Assert.Equal<double?>(expected, MemPulse.PulseModule.UI.MemPulseRootView.UsagePercent(used, total));
+    }
+
+    [Theory]
+    [InlineData(0UL, 0UL)]
+    [InlineData(1UL, 0UL)]
+    [InlineData(101UL, 100UL)]
+    public void Composition_RejectsMissingOrInconsistentDenominator(ulong used, ulong total)
+    {
+        Assert.Null(MemPulse.PulseModule.UI.MemPulseRootView.UsagePercent(used, total));
+    }
+
     [Fact]
     public void ModuleManifest_IsValid_AndMatchesBuildVersionAndDescriptor()
     {

@@ -5,6 +5,7 @@ using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using MemPulse.Core;
 using MemPulse.PulseModule;
 using MemPulse.Services;
@@ -121,13 +122,49 @@ internal sealed class MainWindow : Window
         {
             await InitializeHostAsync();
             var summary = await _module.GetSummaryAsync();
-            return _moduleHost.Content is not null && summary is not null && !string.IsNullOrWhiteSpace(summary.Headline);
+            if (_moduleHost.Content is not Control view || summary is null || string.IsNullOrWhiteSpace(summary.Headline))
+                return false;
+            VerifyOverviewLayout(view);
+            return true;
         }
         finally
         {
             await _module.DisposeAsync();
             _disposed = true;
             Directory.Delete(_smokeDirectory, recursive: true);
+        }
+    }
+
+    // Этот контроль выполняется только существующим --startup-smoke-test
+    // на изолированном тестовом окружении CI, не в обычном запуске.
+    private static void VerifyOverviewLayout(Control view)
+    {
+        foreach (var width in new[] { 640d, 1024d, 1440d, 640d })
+        {
+            // SizeChanged переставляет Grid после первого Arrange. Повторные
+            // проходы проверяют и первичную отрисовку, и обратное изменение ширины.
+            for (int pass = 0; pass < 3; pass++)
+            {
+                view.Measure(new Size(width, 720));
+                view.Arrange(new Rect(0, 0, width, 720));
+            }
+            Control Find(string name) => view.GetVisualDescendants().OfType<Control>()
+                .Single(c => c.Name == name);
+            var memory = Find("MemPulseOverviewMemory");
+            var chart = Find("MemPulseOverviewHistoryChart");
+            var processes = Find("MemPulseOverviewProcesses");
+            var cleanup = Find("MemPulseOverviewCleanupHistory");
+            var composition = Find("MemPulseOverviewComposition");
+            bool stacked = width < 800;
+            static bool Ordered(Control left, Control right, bool vertical) =>
+                left.Bounds.Width > 0 && left.Bounds.Height > 0 &&
+                right.Bounds.Width > 0 && right.Bounds.Height > 0 &&
+                (vertical ? right.Bounds.Y >= left.Bounds.Bottom - 1
+                          : right.Bounds.X >= left.Bounds.Right - 1);
+            if (!Ordered(memory, chart, stacked) || !Ordered(processes, cleanup, stacked) ||
+                composition.Bounds.Width <= 0 || composition.Bounds.Height <= 0)
+                throw new InvalidOperationException($"Некорректная геометрия обзора MemPulse при ширине {width:F0}.");
+            StartupLog.Info($"Overview layout smoke test passed at {width:F0}px.");
         }
     }
 

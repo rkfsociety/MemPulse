@@ -12,7 +12,7 @@ internal sealed class RamHistoryChart : Control
 
     public RamHistoryChart()
     {
-        MinHeight = 184;
+        MinHeight = 156;
     }
 
     public void Update(IReadOnlyList<double> samples, double? currentPercent)
@@ -31,10 +31,10 @@ internal sealed class RamHistoryChart : Control
         if (width < 40 || height < 40)
             return;
 
-        const double leftPad = 42;
+        const double leftPad = 44;
         const double rightPad = 10;
         const double topPad = 10;
-        const double bottomPad = 18;
+        const double bottomPad = 20;
 
         double plotWidth = Math.Max(10, width - leftPad - rightPad);
         double plotHeight = Math.Max(10, height - topPad - bottomPad);

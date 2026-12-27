@@ -114,6 +114,15 @@ jobs:
         shell: pwsh
         run: ./scripts/fetch-contracts.ps1
 
+      - name: Test installed rollback cache transactions
+        timeout-minutes: 5
+        shell: powershell
+        run: ./scripts/test-installed-rollback-cache.ps1
+      - name: Test installed rollback cache transactions (PowerShell 7)
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./scripts/test-installed-rollback-cache.ps1
+
       - name: Build and test
         shell: pwsh
         run: |

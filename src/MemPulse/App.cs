@@ -45,7 +45,20 @@ public sealed class App : Application
             window.Opened += (_, _) => opened.TrySetResult();
             await window.InitializeHostAsync();
             if (!window.IsVisible) await opened.Task;
-            PortableUpdater.ConfirmStartup(Environment.GetCommandLineArgs());
+            var args = Environment.GetCommandLineArgs();
+            PortableUpdater.ConfirmStartup(args);
+            if (args.Contains("--installed-update-ack", StringComparer.Ordinal))
+            {
+                try
+                {
+                    // Host initialization and the actual standalone Opened event
+                    // must both succeed; a smoke probe or a hosted module cannot ACK.
+                    await opened.Task;
+                    if (window.IsVisible && window.WindowState != Avalonia.Controls.WindowState.Minimized)
+                        PulseInstallation.InstalledUpdate.ConfirmInstalledStartup(args);
+                }
+                catch (Exception ex) { StartupLog.Warn($"Не удалось подтвердить запуск установленного MemPulse: {ex.Message}"); }
+            }
         }
         catch (Exception ex) { StartupLog.Fatal("Ошибка инициализации окна", ex); }
     }

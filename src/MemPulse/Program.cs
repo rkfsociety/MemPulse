@@ -22,7 +22,8 @@ internal static class Program
             Console.WriteLine("Обнаружен уже запущенный экземпляр MemPulse. Выход.");
             // Проверка запуска и подтверждение обновления не должны сообщать
             // об успешном старте, если UI на самом деле не был создан.
-            return smokeTest || args.Contains("--update-ack", StringComparer.OrdinalIgnoreCase) ? 1 : 0;
+            return smokeTest || args.Contains("--update-ack", StringComparer.OrdinalIgnoreCase) ||
+                args.Contains("--installed-update-ack", StringComparer.OrdinalIgnoreCase) ? 1 : 0;
         }
         catch (Exception ex)
         {

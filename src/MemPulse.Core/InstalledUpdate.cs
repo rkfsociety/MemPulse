@@ -200,6 +200,81 @@ public static class InstalledUpdate
             throw new InvalidDataException("Контрольная сумма SHA-256 не совпала.");
     }
 
+    // Подготовка текущего rollback не закрывает приложение и не запускает setup.
+    // Сериализуем с повторным вызовом перед настоящим обновлением.
+    private static readonly SemaphoreSlim CurrentCacheGate = new(1, 1);
+
+    public static async Task SeedCurrentAsync(Version? archiveTarget = null)
+    {
+        if (!OperatingSystem.IsWindows() || !IsInstalled(InstalledAppId)) return;
+        await CurrentCacheGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            string target = AppContext.BaseDirectory;
+            var actual = FileVersionInfo.GetVersionInfo(Path.Combine(target, InstalledExecutable));
+            var version = new Version(actual.FileMajorPart, actual.FileMinorPart, actual.FileBuildPart);
+            if (archiveTarget is not null && archiveTarget <= version)
+                throw new InvalidOperationException("Некорректная версия обновления.");
+            var work = Path.Combine(Path.GetTempPath(), InstalledProduct + "-seed-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(work);
+            string script = Path.Combine(work, "installed-update.ps1");
+            bool mayClean = true;
+            try
+            {
+                AssertSafeDirectory(work);
+                using var stream = typeof(InstalledUpdate).Assembly.GetManifestResourceStream("Pulse.InstalledUpdate.ps1")
+                    ?? throw new IOException("Помощник обновления отсутствует.");
+                using var reader = new StreamReader(stream);
+                File.WriteAllText(script, reader.ReadToEnd(), new UTF8Encoding(true));
+                var info = new ProcessStartInfo
+                {
+                    FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+                        "WindowsPowerShell", "v1.0", "powershell.exe"),
+                    UseShellExecute = false, CreateNoWindow = true
+                };
+                foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+                    "-Product", InstalledProduct, "-AppId", InstalledAppId, "-SetupName", InstalledSetup,
+                    "-Executable", InstalledExecutable, "-Version", version.ToString(3),
+                    "-TargetDirectory", target, "-SeedCurrent" })
+                    info.ArgumentList.Add(arg);
+                if (archiveTarget is not null)
+                {
+                    info.ArgumentList.Add("-ArchiveTargetVersion");
+                    info.ArgumentList.Add(archiveTarget.ToString(3));
+                }
+                using var process = Process.Start(info) ?? throw new IOException("Не удалось запустить подготовку кэша.");
+                mayClean = false;
+                try
+                {
+                    // Сетевые операции helper имеют собственные таймауты.
+                    // Не освобождаем локальный gate при ещё живом процессе.
+                    await process.WaitForExitAsync().ConfigureAwait(false);
+                    mayClean = true;
+                    if (process.ExitCode != 0)
+                        throw new IOException("Не удалось проверить установщик текущей версии для безопасного отката. Сведения в журнале обновлений; ручная установка доступна в официальном релизе.");
+                }
+                catch
+                {
+                    mayClean = process.HasExited;
+                    throw;
+                }
+            }
+            finally
+            {
+                // Не удаляем файлы ещё работающего помощника и неизвестные записи.
+                if (mayClean)
+                {
+                    AssertSafeDirectory(work);
+                    if (File.Exists(script) && (File.GetAttributes(script) & FileAttributes.ReparsePoint) == 0)
+                        File.Delete(script);
+                    if (!Directory.EnumerateFileSystemEntries(work).Any())
+                        Directory.Delete(work, recursive: false);
+                }
+            }
+        }
+        finally { CurrentCacheGate.Release(); }
+    }
+
     public static async Task StartAsync(string product, string appId, string setup, string executable, Version version,
         IProgress<(long Bytes, long? Total)>? progress = null, string? preparedPath = null)
     {
@@ -208,6 +283,8 @@ public static class InstalledUpdate
             throw new InvalidOperationException("Некорректный продукт установленного обновления.");
         if (!OperatingSystem.IsWindows() || !IsInstalled(appId))
             throw new InvalidOperationException("Установка Inno Setup не найдена.");
+        // Не закрываем текущий UI до подготовки проверенного rollback пакета.
+        await SeedCurrentAsync(version).ConfigureAwait(false);
         var work = Path.Combine(Path.GetTempPath(), product + "-updater-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(work);
         try

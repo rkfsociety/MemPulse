@@ -321,6 +321,12 @@ internal sealed class MainWindow : Window
         }
     }
 
+    private async Task SeedRollbackCacheInBackgroundAsync(Version? archiveTarget)
+    {
+        try { await PulseInstallation.InstalledUpdate.SeedCurrentAsync(archiveTarget); }
+        catch (Exception ex) { StartupLog.Warn($"Подготовка кэша отката MemPulse: {ex.Message}"); }
+    }
+
     private async Task CheckForUpdatesAsync(bool interactive)
     {
         if (_dialogService is null)
@@ -332,6 +338,9 @@ internal sealed class MainWindow : Window
             {
                 var service = new UpdateService();
                 var update = await service.CheckAsync();
+                // Текущий setup нужен для rollback даже если новой версии пока нет.
+                // Не удерживаем интерфейс проверки обновлений на скачивании кэша.
+                _ = SeedRollbackCacheInBackgroundAsync(update?.Version);
                 if (update is not null)
                 {
                     _pendingWindowsUpdate = update;

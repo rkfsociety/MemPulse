@@ -16,12 +16,20 @@ foreach ($name in @('Write-UpdateLog','Write-FailureMarker','Clear-FailureMarker
     'New-SetupReceipt','Assert-SetupReceipt','Assert-SetupBytes','Copy-SetupBytes','Read-CachePair','Copy-CachedSetup',
     'Write-CachePair','Assert-CacheDestination','Publish-CachePair','Save-VerifiedSetup','Read-ExactCachePair','Get-VerifiedCacheInventory',
     'Assert-CacheReady','Assert-SameCacheReceipt','Assert-RetainedCachePairs','Retire-ConfirmedCachePairs','Set-TransactionPhase',
-    'Test-HealthReceipt','Publish-NewCacheAfterHealth','Remove-OwnPair','Remove-ResolvedStage','Assert-CommittedStageJournal','Complete-CommittedStage')) {
+    'Test-HealthReceipt','Publish-NewCacheAfterHealth','Remove-OwnPair','Remove-ResolvedStage','Assert-CommittedStageJournal','Complete-CommittedStage',
+    'Remove-OwnedFiles','Seed-CurrentCache','Get-ArchiveAsset','Save-VerifiedArchivedSetup')) {
     $function = @($ast.FindAll({ param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
     }, $false))
     if ($function.Count -ne 1) { throw "Нет единственной функции $name." }
     Invoke-Expression $function[0].Extent.Text
+}
+# Подмена только кода HTTP-ответа; никакого сетевого запроса в регрессии.
+class SyntheticArchiveHttpError : System.Exception {
+    [object]$Response
+    SyntheticArchiveHttpError([int]$code) : base("Synthetic HTTP $code") {
+        $this.Response = [pscustomobject]@{ StatusCode = $code }
+    }
 }
 function Assert-True([bool]$condition, [string]$message) {
     if (!$condition) { throw $message }
@@ -47,8 +55,11 @@ try {
     Assert-True ($null -eq (Copy-CachedSetup $cache '0.2.22' $copy)) 'Отсутствующий кэш ошибочно принят.'
     # Точный legacy fallback без сети: API подменён синтетической метаинформацией,
     # переданный файл всё равно проверяется по размеру и официальному SHA.
+    $script:seedOffline = $false
+    $script:seedDownloads = 0
     function Invoke-RestMethod {
         param([string]$Uri, $Headers, [int]$TimeoutSec)
+        if ($script:seedOffline) { throw 'Synthetic old release unavailable.' }
         if ($Uri -cne 'https://api.github.com/repos/rkfsociety/MemPulse/releases/tags/v0.2.22') {
             throw 'Неожиданный адрес синтетического API.'
         }
@@ -64,6 +75,123 @@ try {
     $legacyReceipt = Save-VerifiedSetup '0.2.22' $legacy $old
     Assert-True ($legacyReceipt.sha256 -ceq $oldReceipt.sha256 -and (Get-Sha256 $legacy) -eq (Get-Sha256 $old)) 'Legacy fallback не проверил пакет.'
     Assert-Rejected { Save-VerifiedSetup '0.2.21' (Join-Path $fixture 'unavailable.exe') $old } 'Неверный старый тег принят.'
+    # Seed-only использует тот же официальный receipt и атомарную пару.
+    # Моки ограничены фактической регистрацией и сетевым источником байтов.
+    $script:seedChecks = 0
+    $script:seedChanged = $false
+    function Assert-InstalledVersion([string]$releaseVersion) {
+        $script:seedChecks++
+        if ($releaseVersion -cne '0.2.22' -or ($script:seedChanged -and $script:seedChecks -gt 1)) {
+            throw 'Не совпадает установленная версия.'
+        }
+    }
+    function Save-BoundedDownload([string]$url, [string]$destination, [long]$expectedSize) {
+        if ($url -cne "https://github.com/rkfsociety/MemPulse/releases/download/v0.2.22/$SetupName" -or $expectedSize -ne 64) {
+            throw 'Неожиданный пакет.'
+        }
+        $script:seedDownloads++
+        [IO.File]::Copy($old, $destination, $false)
+    }
+    $seedRoot = Join-Path $fixture 'seed-cache'
+    $seedTemp = Join-Path $fixture 'seed-work'
+    Seed-CurrentCache $seedRoot '0.2.22' $seedTemp
+    Assert-True ($script:seedDownloads -eq 1) 'Отсутствующая пара не получена.'
+    $seedReceipt = Read-ExactCachePair (Join-Path $seedRoot '0.2.22') '0.2.22'
+    Assert-True ($seedReceipt.sha256 -ceq $oldReceipt.sha256 -and ![IO.Directory]::Exists($seedTemp)) 'Seed не завершил проверенную пару.'
+    # Старый endpoint теперь недоступен: валидный cache не требует ни API, ни новой загрузки.
+    $script:seedOffline = $true
+    Seed-CurrentCache $seedRoot '0.2.22' $seedTemp
+    Assert-True ($script:seedDownloads -eq 1) 'Валидная пара повторно скачана.'
+    $offlineRoot = Join-Path $fixture 'seed-offline'
+    Assert-Rejected { Seed-CurrentCache $offlineRoot '0.2.22' $seedTemp } 'Непроверенный offline seed принят.'
+    Assert-True (@([IO.Directory]::EnumerateFileSystemEntries($offlineRoot)).Count -eq 0) 'Offline seed опубликовал данные.'
+    Assert-Rejected { Seed-CurrentCache (Join-Path $fixture 'seed-wrong') '0.2.21' $seedTemp } 'Несовпадающая установка допущена.'
+    $seedPath = Join-Path (Join-Path $seedRoot '0.2.22') $SetupName
+    [IO.File]::WriteAllBytes($seedPath, [byte[]](65..128))
+    $script:seedOffline = $false
+    Assert-Rejected { Seed-CurrentCache $seedRoot '0.2.22' $seedTemp } 'Повреждённая пара перезаписана.'
+    Assert-True ($script:seedDownloads -eq 1 -and (Get-Sha256 $seedPath) -eq (Get-Sha256 $new)) 'Seed изменил неизвестную пару.'
+    $changeRoot = Join-Path $fixture 'seed-changed'
+    $script:seedChecks = 0
+    $script:seedChanged = $true
+    Assert-Rejected { Seed-CurrentCache $changeRoot '0.2.22' $seedTemp } 'Изменившаяся установка допущена после загрузки.'
+    $script:seedChanged = $false
+    Assert-True ($script:seedDownloads -eq 2 -and @([IO.Directory]::EnumerateFileSystemEntries($changeRoot)).Count -eq 0) 'Изменившаяся установка получила cache.'
+    # Переход на выбранный точный релиз при подтверждённом HTTP 404 старого релиза.
+    # Архивный manifest и EXE имеют независимые реальные размеры и SHA тестовых байтов.
+    $archiveTag = 'v0.2.23'
+    $archiveName = "$Product-Setup-x64-rollback-0.2.22.exe"
+    $archiveMeta = "$Product-rollback-0.2.22.json"
+    $sourceCommit = 'a' * 40
+    $manifestPath = Join-Path $fixture 'archive-manifest-source.json'
+    $manifestRecord = [ordered]@{
+        schema=1; product=$Product; appId=$AppId; version='0.2.22'; sourceTag='v0.2.22'
+        sourceCommit=$sourceCommit; setupName=$SetupName; archiveAssetName=$archiveName
+        byteSize=64; sha256=$oldReceipt.sha256
+    }
+    [IO.File]::WriteAllText($manifestPath, ($manifestRecord | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+    $script:archiveOldStatus = 404
+    $script:archiveMode = 'valid'
+    $script:archiveTargetRequests = 0
+    function Invoke-RestMethod {
+        param([string]$Uri, $Headers, [int]$TimeoutSec)
+        if ($Uri -ceq "https://api.github.com/repos/rkfsociety/$Product/releases/tags/v0.2.22") {
+            if ($script:archiveOldStatus -eq 0) {
+                return [pscustomobject]@{ tag_name='v0.2.21'; draft=$false; prerelease=$false; assets=@() }
+            }
+            throw [SyntheticArchiveHttpError]::new($script:archiveOldStatus)
+        }
+        if ($Uri -ceq "https://api.github.com/repos/rkfsociety/$Product/releases/tags/$archiveTag") {
+            $script:archiveTargetRequests++
+            $digest = (Get-Sha256 $manifestPath).ToLowerInvariant()
+            if ($script:archiveMode -ceq 'manifest_hash') { $digest = '0' * 64 }
+            $assets = @(
+                [pscustomobject]@{ name=$archiveName; state='uploaded'; size=64
+                    digest=('sha256:' + $oldReceipt.sha256)
+                    browser_download_url="https://github.com/rkfsociety/$Product/releases/download/$archiveTag/$archiveName" },
+                [pscustomobject]@{ name=$archiveMeta; state='uploaded'; size=([IO.FileInfo]::new($manifestPath).Length)
+                    digest=('sha256:' + $digest)
+                    browser_download_url="https://github.com/rkfsociety/$Product/releases/download/$archiveTag/$archiveMeta" }
+            )
+            if ($script:archiveMode -ceq 'duplicate') { $assets += $assets[0] }
+            $tag = if ($script:archiveMode -ceq 'wrong_target') { 'v0.2.24' } else { $archiveTag }
+            return [pscustomobject]@{ tag_name=$tag; draft=$false; prerelease=$false; assets=$assets }
+        }
+        if ($Uri -ceq "https://api.github.com/repos/rkfsociety/$Product/git/ref/tags/v0.2.22") {
+            $sha = if ($script:archiveMode -ceq 'wrong_commit') { 'b' * 40 } else { $sourceCommit }
+            return [pscustomobject]@{ ref='refs/tags/v0.2.22'; object=[pscustomobject]@{ type='commit'; sha=$sha } }
+        }
+        throw 'Неожиданный адрес синтетического API архива.'
+    }
+    function Save-BoundedDownload([string]$url, [string]$destination, [long]$expectedSize) {
+        $source = if ($url -ceq "https://github.com/rkfsociety/$Product/releases/download/$archiveTag/$archiveMeta") {
+            $manifestPath
+        } elseif ($url -ceq "https://github.com/rkfsociety/$Product/releases/download/$archiveTag/$archiveName") {
+            if ($script:archiveMode -ceq 'wrong_exe') { $new } else { $old }
+        } else { throw 'Неожиданный URL архива.' }
+        if ([IO.FileInfo]::new($source).Length -ne $expectedSize) { throw 'Не совпал размер mock.' }
+        [IO.File]::Copy($source, $destination, $false)
+    }
+    $archivePath = Join-Path $fixture 'from-archive.exe'
+    $archivedReceipt = Save-VerifiedSetup '0.2.22' $archivePath $null '0.2.23'
+    Assert-True ($archivedReceipt.sourceTag -ceq 'v0.2.22' -and $archivedReceipt.assetName -ceq $SetupName -and
+        $archivedReceipt.sha256 -ceq $oldReceipt.sha256 -and (Get-Sha256 $archivePath) -eq (Get-Sha256 $old)) 'Архив не восстановил оригинальный v1 receipt и пакет.'
+    $targetCount = $script:archiveTargetRequests
+    foreach ($status in @(0,403,429,503)) {
+        $script:archiveOldStatus = $status
+        Assert-Rejected { Save-VerifiedSetup '0.2.22' (Join-Path $fixture "archive-denied-$status.exe") $null '0.2.23' } 'Не 404 старого релиза разрешил архив.'
+    }
+    Assert-True ($script:archiveTargetRequests -eq $targetCount) 'Резервный релиз запрошен без подтверждённого 404.'
+    $script:archiveOldStatus = 404
+    foreach ($mode in @('wrong_target','duplicate','manifest_hash','wrong_commit','wrong_exe')) {
+        $script:archiveMode = $mode
+        Assert-Rejected { Save-VerifiedSetup '0.2.22' (Join-Path $fixture "archive-denied-$mode.exe") $null '0.2.23' } "Некорректный архив $mode принят."
+    }
+    $script:archiveMode = 'valid'
+    $manifestRecord.appId = 'wrong'
+    [IO.File]::WriteAllText($manifestPath, ($manifestRecord | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+    Assert-Rejected { Save-VerifiedSetup '0.2.22' (Join-Path $fixture 'archive-denied-appid.exe') $null '0.2.23' } 'Принят архив другого AppId.'
+
     $oldPair = Join-Path $cache '0.2.22'
     Write-CachePair $oldPair $old $oldReceipt
     $copiedReceipt = Copy-CachedSetup $cache '0.2.22' $copy

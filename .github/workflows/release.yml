@@ -243,7 +243,7 @@ jobs:
           path: release-bundle
           merge-multiple: true
 
-      - name: Generate combined SHA256SUMS.txt
+      - name: Prepare release package
         shell: bash
         run: |
           set -euo pipefail
@@ -251,8 +251,23 @@ jobs:
           find . -mindepth 2 -type f -exec mv -f -t . {} +
           find . -mindepth 1 -type d -empty -delete
           rm -f SHA256SUMS.txt
+
+      - name: Prepare verified rollback archive
+        id: rollback_archive
+        timeout-minutes: 20
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ needs.check-version.outputs.version }}
+        run: ./scripts/prepare-rollback-archive.ps1 -Version $env:APP_VERSION
+
+      - name: Generate combined SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-bundle
           ls -1
-          sha256sum MemPulse.exe MemPulse-Setup-x64.exe MemPulse-win-x64.zip MemPulse-linux-x64.tar.gz MemPulse-linux-arm64.tar.gz mempulse-module-*.zip > SHA256SUMS.txt
+          sha256sum MemPulse.exe MemPulse-Setup-x64.exe MemPulse-win-x64.zip MemPulse-linux-x64.tar.gz MemPulse-linux-arm64.tar.gz mempulse-module-*.zip MemPulse-Setup-x64-rollback-*.exe MemPulse-rollback-*.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Preserve verified build artifacts
@@ -263,7 +278,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Create version tag and publish GitHub Release
+      - name: Create draft GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.MEMPULSE_RELEASE_TOKEN || github.token }}
@@ -278,7 +293,59 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "MemPulse $APP_VERSION" \
             --notes-file "$NOTES_FILE" \
-            --latest
+            --draft
+
+      - name: Verify draft assets before publishing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.MEMPULSE_RELEASE_TOKEN || github.token }}
+          TAG: ${{ needs.check-version.outputs.tag }}
+          APP_VERSION: ${{ needs.check-version.outputs.version }}
+          PRIOR_RELEASE_ID: ${{ steps.rollback_archive.outputs.previous_release_id }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > drafts.json
+          python3 - <<'PYTHON'
+          import hashlib, json, os, pathlib
+          pages = json.loads(pathlib.Path("drafts.json").read_text(encoding="utf-8"))
+          tag = os.environ["TAG"]
+          matches = [r for page in pages for r in page if r["tag_name"] == tag]
+          if len(matches) != 1:
+              raise SystemExit("Expected exactly one draft for " + tag)
+          release = matches[0]
+          if not release["draft"] or release["prerelease"] or release["target_commitish"] != os.environ["GITHUB_SHA"]:
+              raise SystemExit("Draft release identity mismatch")
+          notes = pathlib.Path("release-notes", os.environ["APP_VERSION"] + ".md").read_text(encoding="utf-8")
+          normalize = lambda text: text.replace("\r\n", "\n").rstrip("\n")
+          if normalize(release.get("body") or "") != normalize(notes):
+              raise SystemExit("Draft notes differ from committed version")
+          bundle = {p.name: p for p in pathlib.Path("release-bundle").iterdir() if p.is_file()}
+          assets = release["assets"]
+          if len(assets) != len(bundle) or {a["name"] for a in assets} != set(bundle):
+              raise SystemExit("Draft asset set mismatch")
+          for asset in assets:
+              path = bundle[asset["name"]]
+              with path.open("rb") as stream:
+                  digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+              if (asset["state"] != "uploaded" or asset["size"] != path.stat().st_size
+                      or asset["size"] <= 0 or asset.get("digest") != digest):
+                  raise SystemExit("Draft asset verification failed: " + asset["name"])
+          print(f"Verified notes and {len(assets)} draft assets for {tag}")
+          PYTHON
+          latest_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .id)"
+          [[ "$PRIOR_RELEASE_ID" =~ ^[0-9]+$ && "$latest_id" == "$PRIOR_RELEASE_ID" ]]
+
+      - name: Publish verified draft as latest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.MEMPULSE_RELEASE_TOKEN || github.token }}
+          TAG: ${{ needs.check-version.outputs.tag }}
+          PRIOR_RELEASE_ID: ${{ steps.rollback_archive.outputs.previous_release_id }}
+        run: |
+          set -euo pipefail
+          latest_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .id)"
+          [[ "$PRIOR_RELEASE_ID" =~ ^[0-9]+$ && "$latest_id" == "$PRIOR_RELEASE_ID" ]]
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
       - name: Verify published release notes and artifacts
         shell: bash
@@ -319,3 +386,11 @@ jobs:
             resolved="$(printf '%s\n' "$tag_refs" | awk '{ print $1 }')"
           fi
           [[ "$resolved" == "$GITHUB_SHA" ]]
+
+      - name: Verify published rollback archive
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ needs.check-version.outputs.version }}
+        run: ./scripts/prepare-rollback-archive.ps1 -Version $env:APP_VERSION -VerifyPublished

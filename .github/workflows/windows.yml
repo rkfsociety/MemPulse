@@ -16,6 +16,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $version = ([xml](Get-Content 'src/Directory.Build.props' -Raw)).Project.PropertyGroup.Version.Trim()
           ./scripts/validate-release-notes.ps1 -Product MemPulse -Version $version -SelfTest
+      - name: Check archive publisher metadata contracts
+        shell: pwsh
+        run: ./scripts/prepare-rollback-archive.ps1 -SelfTest
       - name: Verify Windows PowerShell updater compatibility
         shell: powershell
         run: ./scripts/test-installed-updater-compat.ps1
